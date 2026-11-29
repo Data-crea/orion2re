@@ -286,3 +286,71 @@ DOCTEST_TEST_CASE_FIXTURE(s_refit_runtime, "refit minimum reduction is limited t
     COLCALC::government_bonuses[GOVERNMENT_DEMOCRACY].cost_reduction =
         saved_reduction;
 }
+
+// OrionLayer, open fix 135.
+// A current design whose hull_space is still 0 (the design screen is entered
+// but the design is not built yet, or a cleared design) must not divide by
+// zero in the combat speed; it gets the minimum speed.
+
+namespace {
+    struct s_speed_drive_scope {
+        s_tech_drive_data saved_drive = TECHDATA::drives[DRIVE_NUCLEAR_DRIVE];
+        s_tech_specials_data saved_pods = TECHDATA::specials[SPECIAL_BATTLE_PODS];
+        bool saved_bonus = DESIGN::battle_pods_speed_bonus;
+        uint8_t saved_min = DESIGN::minimum_combat_speed;
+
+        s_speed_drive_scope() {
+            TECHDATA::drives[DRIVE_NUCLEAR_DRIVE].combat_speed_min[SHIP_SIZE_SMALL] = 10;
+            TECHDATA::drives[DRIVE_NUCLEAR_DRIVE].combat_speed_max[SHIP_SIZE_SMALL] = 20;
+            DESIGN::battle_pods_speed_bonus = true;
+        }
+
+        ~s_speed_drive_scope() {
+            TECHDATA::drives[DRIVE_NUCLEAR_DRIVE] = saved_drive;
+            TECHDATA::specials[SPECIAL_BATTLE_PODS] = saved_pods;
+            DESIGN::battle_pods_speed_bonus = saved_bonus;
+            DESIGN::minimum_combat_speed = saved_min;
+        }
+    };
+}
+
+DOCTEST_TEST_CASE("combat speed of a design with hull_space 0 is the minimum speed, not a division by zero") {
+    s_speed_drive_scope scope;
+
+    s_current_design design = {};
+    design.ftl_type = DRIVE_NUCLEAR_DRIVE;
+    design.ship_size = SHIP_SIZE_SMALL;
+    design.hull_space = 0;
+
+    design.space_used = 0;
+    DOCTEST_CHECK(DESIGN::Current_Design_Base_Combat_Speed(&design) == 10);
+    design.space_used = 40;
+    DOCTEST_CHECK(DESIGN::Current_Design_Base_Combat_Speed(&design) == 10);
+    DOCTEST_CHECK(DESIGN::Current_Design_Combat_Speed(&design) == 10);
+
+    // the battle pods branch clamps the minimum the same way as before
+    DESIGN::battle_pods_speed_bonus = false;
+    DESIGN::minimum_combat_speed = 7;
+    DOCTEST_CHECK(DESIGN::Current_Design_Base_Combat_Speed(&design) == 7);
+}
+
+DOCTEST_TEST_CASE("combat speed table for a normal hull_space is unchanged") {
+    s_speed_drive_scope scope;
+
+    s_current_design design = {};
+    design.ftl_type = DRIVE_NUCLEAR_DRIVE;
+    design.ship_size = SHIP_SIZE_SMALL;
+
+    // {hull_space, space_used, expected}: 20 - (used * 100 / hull) * 10 / 100, floor 10
+    struct s_row { int32_t hull; int32_t used; uint8_t speed; };
+    const s_row rows[] = {
+        {100, 0, 20}, {100, 10, 19}, {100, 40, 16}, {100, 50, 15}, {100, 100, 10},
+        {100, 150, 10}, {37, 11, 18}, {250, 1, 20}, {1, 1, 10}, {1500, 700, 16}};
+    for (const s_row& r : rows) {
+        design.hull_space = r.hull;
+        design.space_used = r.used;
+        DOCTEST_CAPTURE(r.hull);
+        DOCTEST_CAPTURE(r.used);
+        DOCTEST_CHECK(DESIGN::Current_Design_Base_Combat_Speed(&design) == r.speed);
+    }
+}

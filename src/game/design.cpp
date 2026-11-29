@@ -235,6 +235,10 @@ namespace DESIGN {
         if (clamp_negative_space_product && space_product < 0) {
             space_product = 0;
         }
+        // OrionLayer, open fix 135. A current design whose hull_space is 0 (the design screen entered, its design not built yet; a cleared design) divided by zero (SIGFPE); it gets the minimum speed.
+        if (design->hull_space == 0) {
+            return (uint8_t)minimum_speed;
+        }
         int64_t space_utilization = -space_product / design->hull_space;
 
         int16_t speed_diff = (int16_t)speed_mod - (int16_t)Current_Design_Min_Combat_Speed(design);
