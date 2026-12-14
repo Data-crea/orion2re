@@ -136,6 +136,14 @@ function(orion2re_add_unit_test TARGET_NAME)
     add_test(NAME ${TARGET_NAME} COMMAND ${TARGET_NAME})
 endfunction()
 
+orion2re_add_unit_test(test_window_icon
+    SOURCES tests/unit/window_icon_test.cpp
+    LINK_SDL
+)
+target_compile_definitions(test_window_icon PRIVATE
+    WINDOW_ICON_PATH="${CMAKE_CURRENT_SOURCE_DIR}/data/base/orion2re.bmp"
+)
+
 # Reuse the real runtime for integration tests and game-data assertions.
 function(orion2re_add_game_test TARGET_NAME)
     orion2re_add_unit_test(${TARGET_NAME}
@@ -277,6 +285,10 @@ orion2re_add_game_test(test_random
     tests/unit/random_test.cpp
 )
 
+orion2re_add_game_test(test_combat_animation_speed
+    tests/unit/combat_animation_speed_test.cpp
+)
+
 orion2re_add_unit_test(test_config_arena_runtime
     SOURCES
         tests/unit/config_runtime_test.cpp
@@ -339,7 +351,6 @@ orion2re_add_unit_test(test_lua_runtime
 
 orion2re_add_unit_test(test_lua_mod_runtime
     SOURCES
-        tests/unit/lua_galaxy_migration_test.cpp
         tests/unit/lua_game_runtime_test.cpp
         tests/unit/lua_mod_runtime_test.cpp
     PRODUCTION_SOURCES
@@ -385,7 +396,6 @@ orion2re_add_unit_test(test_lua_mod_runtime
 )
 target_compile_definitions(test_lua_mod_runtime PRIVATE
     LUA_MIGRATION_FIXTURE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/lua"
-    LUA_SOURCE_PACKAGE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data/mods"
 )
 
 orion2re_add_unit_test(test_sha256
@@ -518,6 +528,7 @@ orion2re_add_unit_test(test_config_loader
         src/config/mod_manifest.cpp
         src/config/mod_manager.cpp
         src/game/netturn.cpp
+        src/game/net_host_selection.cpp
         src/lua/lua_fingerprint.cpp
         src/lua/lua_fingerprint_compare.cpp
         src/lua/lua_mod_runtime.cpp
@@ -728,6 +739,10 @@ orion2re_add_unit_test(test_production_rules
 
 orion2re_add_game_test(test_design_weapon_damage
     tests/unit/design_test.cpp
+)
+
+orion2re_add_game_test(test_ship_stats
+    tests/unit/ship_stats_test.cpp
 )
 
 orion2re_add_game_test(test_list_navigation
@@ -975,6 +990,10 @@ orion2re_add_game_test(test_colgcbt
     tests/unit/colgcbt_test.cpp
 )
 
+orion2re_add_game_test(test_new_game_postprocess
+    tests/unit/new_game_postprocess_test.cpp
+)
+
 orion2re_add_unit_test(test_ground_commando
     SOURCES
         tests/unit/invasion_test.cpp
@@ -1034,6 +1053,11 @@ orion2re_add_unit_test(test_missile_defense
 orion2re_add_game_test(test_diplomac
     tests/unit/diplomac_test.cpp
     tests/fakes/fake_diplomac_runtime.cpp
+)
+
+orion2re_add_unit_test(test_dip_scrn_network
+    SOURCES tests/unit/dip_scrn_network_test.cpp
+    PRODUCTION_SOURCES src/game/dip_scrn_network.cpp
 )
 
 orion2re_add_unit_test(test_npcdiplo
@@ -1304,6 +1328,7 @@ orion2re_add_unit_test(test_savegame
         src/config/generated/config.cpp
         src/game/savegame.cpp
         src/game/save_sections.cpp
+        src/game/game_origin.cpp
         src/lua/lua_game_ship_identity.cpp
         src/game/serialization.cpp
         src/game/arena.cpp
@@ -1345,14 +1370,26 @@ target_compile_definitions(test_savegame_compatibility PRIVATE
     SAVEGAME_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data"
 )
 
+orion2re_add_game_test(test_auto_backup
+    tests/unit/auto_backup_test.cpp
+)
+target_compile_definitions(test_auto_backup PRIVATE
+    SAVEGAME_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/data"
+)
+
 orion2re_add_unit_test(test_netturn_host_selection
     SOURCES
+        tests/unit/netturn_combat_popup_test.cpp
         tests/unit/netturn_test.cpp
     PRODUCTION_SOURCES
+        src/game/build_queue_validation.cpp
+        src/game/combfind_results.cpp
         src/game/legacy_world.cpp
         src/game/mainscr_network.cpp
         src/game/netturn.cpp
+        src/game/net_host_selection.cpp
         src/game/netmox.cpp
+        src/game/game_origin.cpp
         src/game/netproto.cpp
         src/game/random.cpp
         src/game/serialization.cpp
@@ -1373,8 +1410,11 @@ orion2re_add_unit_test(test_netmox_packet_limits
     SOURCES
         tests/unit/netmox_test.cpp
     PRODUCTION_SOURCES
+        src/game/build_queue_validation.cpp
         src/game/legacy_world.cpp
         src/game/netmox.cpp
+        src/game/net_host_selection.cpp
+        src/game/game_origin.cpp
         src/game/netproto.cpp
         src/game/random.cpp
         src/game/serialization.cpp
@@ -1569,6 +1609,10 @@ orion2re_add_unit_test(test_netadapter
         ${ORION2RE_LIBUV_TARGET}
         ${ORION2RE_LZ4_TARGET}
     LINK_SDL
+)
+
+orion2re_add_game_test(test_netcode_disconnect
+    tests/unit/netcode_disconnect_test.cpp
 )
 
 orion2re_add_unit_test(test_router_client

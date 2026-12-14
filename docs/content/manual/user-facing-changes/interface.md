@@ -70,6 +70,56 @@ Tactical Combat Options menu - Legal Moves is ON.
 
 In Singleplayer, the game autosaves each turn before combat instead of every four turns, the same way it does for Multiplayer.
 
+### Auto-backup
+
+Auto-backup keeps a copy of each autosaved turn, so you can return to an earlier
+point in your game. It is off by default.
+
+#### Turn it on
+
+Close the game and open `data/orion2re.cfg` in a text editor. Add this line:
+
+```cfg
+interface auto_backup = true;
+```
+
+Save the file and restart the game. Keep normal autosaves enabled in Game
+Settings. To turn auto-backup off again, change `true` to `false`.
+
+To make games easier to recognize, you can also add this line to include player
+names in the backup folder name:
+
+```cfg
+interface auto_backup_player_names = true;
+```
+
+On Linux, your settings may be in your home folder instead. See
+[File locations](../overview/file-locations.md) for where to find them.
+
+#### Find your backups
+
+Open `data/saves` inside your game folder. Backups are grouped into game folders
+named with a date and a short game code, plus player names if you enabled them.
+
+Inside, each ZIP file is labeled with the date it was saved and its turn number.
+The first turn is numbered `000`, followed by `001`, `002`, and so on.
+For example, `2026_11_29_042.zip` is a backup of turn 42 saved on November 29.
+
+On Linux, backups may be in `~/.local/share/orion2re/saves/` instead; see
+[File locations](../overview/file-locations.md).
+
+#### Restore an earlier turn
+
+1. Close the game.
+2. Open the ZIP file for the turn you want and extract `SAVE10.GAM`.
+3. Open your normal [save folder](../overview/file-locations.md). Make a copy of
+   the existing `SAVE10.GAM` first, then replace it with the file you extracted.
+4. Start the game and load the Auto Save slot.
+
+Replaying a turn will not overwrite an earlier backup. Old backups are not
+deleted automatically, so you can remove any you no longer need to free disk
+space.
+
 
 ## SoundFX
 

@@ -35,7 +35,7 @@ namespace MOX2 {
         }
     }
 
-    void __cdecl Screen_Control() {
+    static void Run_Screens() {
         while (true) {
             fields::Reset_Mouse_Wheel_Input();
             MOX::global_esc = 0;
@@ -61,7 +61,9 @@ namespace MOX2 {
             switch (current_screen) {
                 case SCREEN_MAIN:
                     MAINSCR::Main_Screen();
-                    MOX::previous_screen = SCREEN_MAIN;
+                    if (MOX::current_screen != SCREEN_MAIN_MENU) {
+                        MOX::previous_screen = SCREEN_MAIN;
+                    }
                     break;
                 case SCREEN_COLONY:
                     COLONY::Colony_Screen();
@@ -224,6 +226,69 @@ namespace MOX2 {
                     break;
                 default:
                     break;
+            }
+        }
+    }
+
+    static void SDLCALL Show_Session_End_Notice(void* data) {
+        const bool saved = *static_cast<const netcode::e_session_end_reason*>(data) ==
+            netcode::e_session_end_reason::host_saved_and_ended;
+        const char* message = saved
+            ? "The host has ended the multiplayer game"
+            : "The connection to the multiplayer game was lost. You will return to the main menu.";
+        if (!Show_Message_Box(platform::g_main_window, message, saved ? "Game ended" : "Connection lost")) {
+            SDL_Log("Unable to show multiplayer session end dialog: %s", SDL_GetError());
+        }
+    }
+
+    void __cdecl Screen_Control() {
+        const int32_t initial_block_stack_depth = allocate::mark_stack_pos[0];
+        while (true) {
+            try {
+                Run_Screens();
+                return;
+            } catch (const netcode::session_lost& ended) {
+                NETSTART::Mox_Net_Uninit();
+                NETMOX::net = {};
+                NETMOX::in_receive_message = 0;
+                NETMOX::is_updating = 0;
+                NETMOX::sending_msg = 0;
+                CHAT::chat_info = nullptr;
+                COMBFIND::current_star_has_player = nullptr;
+                COMBFIND::current_star_has_nonplayer = nullptr;
+
+                fields::Deactivate_Auto_Function();
+                fields::function = nullptr;
+                fields::Deactivate_Help_List();
+                fields::Clear_Fields();
+                fields::Enable_Draw_All_Fields();
+                TEXTBOX::field_save_ix = 0;
+                mouse::Set_Mouse_List(&MOX::mouse_list_arrow, 1);
+                mouse::Enable_Mouse();
+                video::Clip_Off();
+                graphics::Reset_Window();
+                sound::Stop_All_Sounds();
+                JIM::Stop_Background_Music();
+
+                // The interrupted screen may have left arena marks or a swapped-out text box.
+                swap::Restore_Block_From_Drive();
+                while (allocate::mark_stack_pos[0] > initial_block_stack_depth) {
+                    allocate::Pop_Block(nullptr);
+                }
+
+                auto reason = ended.reason;
+                if (reason != netcode::e_session_end_reason::local_save &&
+                    !SDL_RunOnMainThread(Show_Session_End_Notice, &reason, true)) {
+                    SDL_Log("Unable to dispatch multiplayer session end dialog: %s", SDL_GetError());
+                }
+                platform::Check_Exit();
+                MOX2::pan_main_menu_panel = 0;
+                MOX::game_type = 0;
+                MOX::current_screen = SCREEN_MAIN_MENU;
+                MOX::return_screen = SCREEN_MAIN_MENU;
+                MOX::previous_screen = SCREEN_MULTI_PLAYER;
+                MOX::FULL_DRAW_SCREEN_FLAG = 1;
+                // The normal main menu transition restores launch config and reloads screen resources.
             }
         }
     }

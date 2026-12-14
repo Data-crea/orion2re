@@ -1,23 +1,77 @@
 #include "pch.h"
 
+#include "game/savegame.h"
 #include "lua/lua_network.h"
 
 namespace NETTURN {
 
     char* waiting_message_fmt;
 
-    int32_t __cdecl Determine_Lowest_Active_Host_Player(const s_player* players, int32_t num_players) {
-        if (players == nullptr || num_players <= 0) {
-            return -1;
-        }
+    namespace {
+        const std::vector<uint8_t>* turn_checkpoint;
 
-        for (int32_t i = 0; i < num_players; ++i) {
-            if (players[i].objectives == PLAYER_OBJECTIVE_HUMAN && players[i].network_player_id != -1 && players[i].eliminated == 0) {
-                return i;
+        bool Serialize_Autosave(std::vector<uint8_t>& bytes) {
+            bytes.resize(SAVEGAME::BUFFER_CAPACITY);
+            SERIAL::Writer_ writer(bytes.data(), SAVEGAME::BUFFER_CAPACITY, "Multiplayer autosave overflow");
+            std::string error;
+            const char description[sizeof(SAVEGAME::s_metadata::description)] = "(Auto Save)";
+            if (!SAVEGAME::Write_Game(&writer, description, game_random::Get_Random_Seed(), &error)) {
+                SDL_Log("Unable to serialize multiplayer autosave: %s", error.c_str());
+                bytes.clear();
+                return false;
             }
+            bytes.resize(writer.Length());
+            return true;
         }
 
-        return -1;
+        struct Turn_Checkpoint {
+            std::vector<uint8_t> bytes;
+
+            Turn_Checkpoint() {
+                if (!MULTPLAY::silent_player_drop) {
+                    Serialize_Autosave(bytes);
+                }
+                turn_checkpoint = &bytes;
+            }
+
+            ~Turn_Checkpoint() { turn_checkpoint = nullptr; }
+        };
+    }
+
+    int32_t __cdecl Determine_Lowest_Active_Host_Player(const s_player* players, int32_t num_players) {
+        return NETMOX::Determine_Host_Player(players, num_players, -1);
+    }
+
+    void Confirm_Player_Drop(int player_idx) {
+        const auto& name = MOX::player[player_idx].name;
+        const bool mid_turn = turn_checkpoint != nullptr;
+        bool save_failed = false;
+        while (true) {
+            char message[320];
+            snprintf(message, sizeof(message),
+                "%sPlayer %.*s has disconnected. Continue with AI controlling their empire?\n\n"
+                "Choose No to %s and return to the main menu.",
+                save_failed ? "Autosave failed.\n\n" : "",
+                (int)sizeof(name), name[0] != '\0' ? name : "(unnamed)",
+                mid_turn ? "autosave from the start of turn resolution" : "autosave");
+            int choice = platform::Show_Yes_No_Message("Player disconnected", message);
+            if (choice < 0) {
+                choice = GENDRAW::Confirmation_Box(message);
+            }
+            if (choice != 0) {
+                return;
+            }
+            std::vector<uint8_t> current_save;
+            if (!mid_turn) {
+                Serialize_Autosave(current_save);
+            }
+            const auto& save = mid_turn ? *turn_checkpoint : current_save;
+            if (!save.empty() && FILEDEF::Write_Autosave(save.data(), save.size())) {
+                netcode::Net_End_Game_After_Save(player_idx);
+                throw netcode::session_lost{netcode::e_session_end_reason::local_save};
+            }
+            save_failed = true;
+        }
     }
 
     void __cdecl Net_Next_Turn() {
@@ -64,11 +118,7 @@ namespace NETTURN {
         }
 
         while (true) {
-            int elected_host_player_idx = Determine_Lowest_Active_Host_Player(MOX::player, MOX::NUM_PLAYERS);
-
-            if (elected_host_player_idx != -1) {
-                NETMOX::net.local_net_id = MOX::player[elected_host_player_idx].network_player_id;
-            }
+            NETMOX::Select_Gameplay_Host(&NETMOX::net, MOX::player, MOX::NUM_PLAYERS);
 
             MULTPLAY::Chat_Box_Input_Loop();
 
@@ -145,6 +195,9 @@ namespace NETTURN {
         while (NETMOX::net.sync_state != NET_SYNC_STATE_HOST_BEGIN_TURN) {
             for (int i = 0; i < MOX::NUM_PLAYERS; ++i) {
                 MULTPLAY::Chat_Box_Input_Loop();
+                if (NETMOX::net.sync_state == NET_SYNC_STATE_HOST_BEGIN_TURN) {
+                    break;
+                }
 
                 if (NETMOX::net.players_hit_next_turn[i] != 0 && NETMOX::net.player_is_active_flags[i] != 0) {
                     NETMOX::net.player_is_active_flags[i] = 0;
@@ -173,10 +226,17 @@ namespace NETTURN {
                     (int)NETMOX::net.host_active_player_id,
                     (unsigned int)NETMOX::net.total_bytes_received,
                     (unsigned int)NETMOX::net.sync_state);
-                NETMOX::Decode_Game_Orders(NETMOX::net.network_data_ptr, NETMOX::net.total_bytes_received);
-                NETMOX::net.network_data_ptr = nullptr;
-                allocate::Pop_Block(MOX::screen_seg);
-                NETMOX::net.host_orders_received_flags[NETMOX::net.host_active_player_id] = 1;
+                const int active_player = NETMOX::net.host_active_player_id;
+                if (NETMOX::net.network_data_ptr != nullptr) {
+                    if (active_player >= 0 && MOX::player[active_player].network_player_id != -1) {
+                        NETMOX::Decode_Game_Orders(NETMOX::net.network_data_ptr, NETMOX::net.total_bytes_received);
+                    }
+                    NETMOX::net.network_data_ptr = nullptr;
+                    allocate::Pop_Block(MOX::screen_seg);
+                    if (active_player >= 0) {
+                        NETMOX::net.host_orders_received_flags[active_player] = 1;
+                    }
+                }
                 NETMOX::net.host_active_player_id = -1;
             }
         }
@@ -198,7 +258,10 @@ namespace NETTURN {
         }
 
         NETMOX::net.sync_state = NET_SYNC_STATE_COMBAT_READY;
-        NEXTTURN::Next_Turn();
+        {
+            const Turn_Checkpoint checkpoint;
+            NEXTTURN::Next_Turn();
+        }
 
         NETMOX::net.host_election_winner_id = NETMOX::net.net_host_id;
         Net_Init_Host_Election();
@@ -337,6 +400,7 @@ namespace NETTURN {
         NETMOX::Net_Debug_Log(
             "Client_Next_Turn_: sent game orders sync=%u",
             (unsigned int)NETMOX::net.sync_state);
+        const Turn_Checkpoint checkpoint;
         COMBFIND::Client_Combat_Loop();
 
         COMBFIND::current_star_has_player = nullptr;

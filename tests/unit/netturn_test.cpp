@@ -10,6 +10,10 @@
 #include "game/mainscr.h"
 #include "game/netmox.h"
 #include "game/netturn.h"
+#include "game/netstart.h"
+#include "game/game_origin.h"
+#include "lua/lua_network.h"
+#include "../fixtures/game_state.h"
 
 namespace MULTPLAY {
     extern void (*g_chat_box_input_loop_hook)();
@@ -17,9 +21,31 @@ namespace MULTPLAY {
 
 namespace TEST_LUA_NETWORK {
     void Set_Network_Lua_Enabled_(bool enabled);
+    void Set_Queued_Load_State_(bool queued);
     extern bool authority_allowed;
     extern int authority_calls;
     extern int32_t authority_host, authority_local;
+    extern bool network_lua_enabled, queued_load_state;
+}
+
+namespace netcode {
+    extern void (*g_net_send_hook)(int32_t, int16_t, void*, uint32_t);
+}
+
+namespace TEST_NETTURN_SYNC {
+    extern void (*combat_hook)();
+}
+
+namespace TEST_NETTURN_DROP {
+    extern int (*confirm_hook)(const char*);
+    extern void (*turn_hook)();
+    extern std::string prompt;
+    extern int16_t saved_slot;
+    extern int ended_for_player;
+    extern uint8_t saved_objectives[MAX_PLAYERS];
+    extern int32_t saved_stardate;
+    extern bool save_succeeds;
+    extern int uninit_calls;
 }
 
 namespace {
@@ -44,6 +70,8 @@ namespace {
             NETMOX::next_update_player_counter = 0;
             for (int i = 0; i < MAX_PLAYERS; ++i) {
                 players[i].network_player_id = 100 + i;
+                players[i].objectives = PLAYER_OBJECTIVE_HUMAN;
+                players[i].surrender_to = -1;
             }
         }
 
@@ -58,6 +86,229 @@ namespace {
     };
 
 #ifdef TEST_REAL_MAIN_RECEIVE
+    DOCTEST_TEST_CASE_FIXTURE(Network_Flags_Fixture_, "new and loaded multiplayer setup reject older compatibility timestamps") {
+        test::s_saved_value lua_enabled(TEST_LUA_NETWORK::network_lua_enabled);
+        TEST_LUA_NETWORK::Set_Network_Lua_Enabled_(false);
+        const s_network before = NETMOX::net;
+        for (const char* version : {"Nov 22 2026", "Nov 29 2026", "Nov 30 2026"}) {
+            DOCTEST_CAPTURE(version);
+            s_net_pack_start_game new_game{};
+            s_load_net_screen_packet loaded_game{};
+            strcpy(new_game.version_string, version);
+            strcpy(loaded_game.version_string, version);
+            DOCTEST_CHECK_THROWS_WITH_AS(MAINSCR::Main_Receive_Message(
+                                             0, 100, NET_PACKET_START_GAME, sizeof(new_game), &new_game),
+                "Incompatible network version",
+                std::runtime_error);
+            DOCTEST_CHECK_THROWS_WITH_AS(MAINSCR::Main_Receive_Message(
+                                             0, 100, NET_PACKET_LOAD_GAME_START, sizeof(loaded_game), &loaded_game),
+                "Incompatible network version",
+                std::runtime_error);
+            DOCTEST_CHECK(memcmp(&before, &NETMOX::net, sizeof(before)) == 0);
+        }
+    }
+
+    struct s_turn_snapshot_fixture {
+        Network_Flags_Fixture_ network;
+        std::vector<s_star_data> stars{MAX_STARS + 1};
+        std::vector<s_planet_data> planets{MAX_PLANETS};
+        std::vector<s_colony> colonies{MAX_COLONIES};
+        std::vector<s_ship_data> ships{MAX_SHIPS};
+        std::vector<s_leader_data> leaders{MAX_LEADERS};
+        std::vector<s_nebula> nebulas{MAX_NEBULAS};
+        test::s_saved_value<s_star_data*> old_stars{MOX::star};
+        test::s_saved_value<s_planet_data*> old_planets{MOX::planet};
+        test::s_saved_value<s_colony*> old_colonies{MOX::colony};
+        test::s_saved_value<s_ship_data*> old_ships{MOX::ship};
+        test::s_saved_value<s_leader_data*> old_leaders{MOX::leaders};
+        test::s_saved_value<s_nebula*> old_nebulas{MOX::nebula};
+        test::s_saved_value<int16_t> star_count{MOX::NUM_STARS};
+        test::s_saved_value<int16_t> planet_count{MOX::planet_count};
+        test::s_saved_value<int16_t> colony_count{MOX::NUM_COLONIES};
+        test::s_saved_value<int16_t> ship_count{MOX::NUM_SHIPS};
+        test::s_saved_value<uint8_t> nebula_count{MOX::NUM_NEBULAS};
+        test::s_saved_value<int32_t> date{MOX::stardate};
+        test::s_saved_value<s_settings> settings{MOX::settings};
+        test::s_saved_value<s_animation_header*> screen{MOX::screen_seg};
+        test::s_saved_value<s_net_snapshot_cache> cache{NETMOX::net_snapshot_cache};
+        test::s_saved_value<game::s_view> world{game::current};
+        test::s_saved_value<game_origin::s_origin> origin{game_origin::state};
+        test::s_saved_array<int32_t, 2> marks{allocate::mark_stack_pos};
+        test::s_saved_array<allocate::s_mark_stack_entry, MARK_STACK_COUNT> mark_entries{allocate::mark_stack};
+        test::s_saved_value<char*> waiting{NETTURN::waiting_message_fmt};
+        test::s_saved_value<s_net_chat*> chat{CHAT::chat_info};
+        test::s_saved_value<void (*)()> chat_hook{MULTPLAY::g_chat_box_input_loop_hook};
+        test::s_saved_value<void (*)()> turn_hook{TEST_NETTURN_DROP::turn_hook};
+        test::s_saved_value<void (*)()> combat_hook{TEST_NETTURN_SYNC::combat_hook};
+        test::s_saved_value<void (*)(int32_t, int16_t, void*, uint32_t)> send_hook{netcode::g_net_send_hook};
+        test::s_saved_value<bool> lua_enabled{TEST_LUA_NETWORK::network_lua_enabled};
+        test::s_saved_value<bool> queued_lua{TEST_LUA_NETWORK::queued_load_state};
+        test::s_saved_value<bool> authority_allowed{TEST_LUA_NETWORK::authority_allowed};
+        test::s_saved_value<int> authority_calls{TEST_LUA_NETWORK::authority_calls};
+        test::s_saved_value<int32_t> authority_host{TEST_LUA_NETWORK::authority_host};
+        test::s_saved_value<int32_t> authority_local{TEST_LUA_NETWORK::authority_local};
+        const uint32_t seed = game_random::Get_Random_Seed();
+
+        s_turn_snapshot_fixture() {
+            MOX::star = stars.data();
+            MOX::planet = planets.data();
+            MOX::colony = colonies.data();
+            MOX::ship = ships.data();
+            MOX::leaders = leaders.data();
+            MOX::nebula = nebulas.data();
+            MOX::NUM_STARS = MOX::planet_count = MOX::NUM_COLONIES = MOX::NUM_SHIPS = 0;
+            MOX::NUM_NEBULAS = 0;
+            MOX::NUM_PLAYERS = 2;
+            MOX::stardate = 35037;
+            MOX::settings = {};
+            for (int i = 0; i < 2; ++i) {
+                network.players[i].objectives = PLAYER_OBJECTIVE_HUMAN;
+                network.players[i].surrender_to = -1;
+            }
+            network.players[0].network_player_id = 4;
+            network.players[1].network_player_id = 1;
+            MOX::PLAYER_NUM = 1;
+            NETMOX::net.net_host_id = 1;
+            NETMOX::net.host_election_id = 1;
+            NETMOX::net.host_election_winner_id = 1;
+            NETMOX::net.num_connected_players = 2;
+            NETTURN::Net_Init_Host_Election();
+            NETMOX::net.sync_state = NET_SYNC_STATE_READY;
+            NETMOX::net_snapshot_cache = {};
+            MOX::screen_seg = static_cast<s_animation_header*>(allocate::Allocate_Space(
+                NETMOX::NETMOX_MAX_GAME_DATA_PAYLOAD_BYTES + sizeof(s_alloc_header)));
+            allocate::mark_stack_pos[0] = 0;
+            NETTURN::waiting_message_fmt = const_cast<char*>("");
+            TEST_LUA_NETWORK::authority_allowed = true;
+            TEST_LUA_NETWORK::authority_calls = 0;
+        }
+
+        ~s_turn_snapshot_fixture() {
+            std::free(NETMOX::net_snapshot_cache.buffer);
+            std::free((s_alloc_header*)MOX::screen_seg - 1);
+            game_random::Set_Random_Seed(seed);
+        }
+    };
+
+    std::vector<uint8_t> turn_snapshot;
+    int16_t snapshot_sender;
+    bool snapshot_pending;
+    int host_turn_count;
+    int turn_chat_calls;
+
+    void Deliver_Turn_Snapshot_() {
+        if (!snapshot_pending || turn_snapshot.empty()) throw std::runtime_error("missing turn snapshot");
+        snapshot_pending = false;
+        MAINSCR::Main_Receive_Message(1, snapshot_sender, NET_PACKET_COMBAT_PHASE_COMPLETE, 0, nullptr);
+        const auto prior = NETMOX::net.network_data_ptr;
+        MAINSCR::Main_Receive_Message(0, 4, NET_PACKET_GAME_DATA_PAYLOAD,
+            turn_snapshot.size(), turn_snapshot.data());
+        DOCTEST_CHECK((NETMOX::net.network_data_ptr == prior));
+        MAINSCR::Main_Receive_Message(1, snapshot_sender, NET_PACKET_GAME_DATA_PAYLOAD,
+            turn_snapshot.size(), turn_snapshot.data());
+        DOCTEST_CHECK((NETMOX::net.network_data_ptr != nullptr));
+    }
+
+    void Route_Turn_Packet_(int32_t recipient, int16_t packet, void* payload, uint32_t size) {
+        if (packet == NET_PACKET_GAME_DATA_PAYLOAD) {
+            snapshot_sender = NETMOX::net.net_host_id;
+            const auto* bytes = static_cast<const uint8_t*>(payload);
+            turn_snapshot.assign(bytes, bytes + size);
+        } else if (packet == NET_PACKET_TURN_END_REQUEST) {
+            if (recipient != 1 || NETMOX::net.net_host_id != 4) {
+                throw std::runtime_error("loaded session host incorrectly became a client");
+            }
+            MAINSCR::Main_Receive_Message(1, 1, NET_PACKET_SEND_GAME_ORDERS_REQUEST, 0, nullptr);
+        } else if (packet == NET_PACKET_GAME_ORDERS_PAYLOAD) {
+            DOCTEST_CHECK(recipient == 1);
+            DOCTEST_CHECK((NETMOX::net.net_host_id == 4));
+            snapshot_pending = true;
+        }
+    }
+
+    void Drive_Turn_Waits_() {
+        if (++turn_chat_calls > 100) throw std::runtime_error("turn synchronization stalled");
+        if (NETMOX::net.sync_state == NET_SYNC_STATE_HOST_WAITING_FOR_ORDERS) {
+            NETMOX::net.sync_state = NET_SYNC_STATE_HOST_BEGIN_TURN;
+        } else if (snapshot_pending && TEST_NETTURN_SYNC::combat_hook == nullptr) {
+            Deliver_Turn_Snapshot_();
+        }
+    }
+
+    DOCTEST_TEST_CASE("loaded player-one host completes repeated native and Lua turns with early and late snapshots") {
+        for (bool lua_enabled : {false, true}) {
+            for (bool early_snapshot : {false, true}) {
+                DOCTEST_INFO("Lua=" << lua_enabled << ", early snapshot=" << early_snapshot);
+                s_turn_snapshot_fixture fixture;
+                TEST_LUA_NETWORK::Set_Network_Lua_Enabled_(lua_enabled);
+                TEST_LUA_NETWORK::Set_Queued_Load_State_(lua_enabled);
+                std::vector<uint8_t> initial(NETMOX::NETMOX_MAX_GAME_DATA_PAYLOAD_BYTES);
+                const uint32_t initial_size = NETMOX::Encode_Broadcast_Game_Data_Snapshot(initial.data(), initial.size());
+                NETMOX::Write_Net_Snapshot_Cache(NETMOX::Open_Net_Snapshot_Cache(initial_size), initial.data(), initial_size);
+                netcode::g_net_send_hook = Route_Turn_Packet_;
+                MULTPLAY::g_chat_box_input_loop_hook = Drive_Turn_Waits_;
+                TEST_NETTURN_SYNC::combat_hook = early_snapshot ? Deliver_Turn_Snapshot_ : nullptr;
+                TEST_NETTURN_DROP::turn_hook = [] {
+                    DOCTEST_CHECK((MOX::PLAYER_NUM == 1));
+                    DOCTEST_CHECK((NETMOX::net.net_host_id == 1));
+                    ++host_turn_count;
+                    ++MOX::stardate;
+                };
+                host_turn_count = 0;
+                for (int turn = 0; turn < 3; ++turn) {
+                    const std::vector<uint8_t> baseline(NETMOX::net_snapshot_cache.buffer,
+                        NETMOX::net_snapshot_cache.buffer + NETMOX::net_snapshot_cache.buffer_size);
+                    const int32_t previous_date = MOX::stardate;
+                    snapshot_pending = false;
+                    turn_snapshot.clear();
+                    turn_chat_calls = 0;
+                    MOX::PLAYER_NUM = 1;
+                    NETMOX::net.net_host_id = 1;
+                    TEST_LUA_NETWORK::Set_Queued_Load_State_(lua_enabled);
+                    NETTURN::Net_Next_Turn();
+                    DOCTEST_REQUIRE_FALSE(turn_snapshot.empty());
+                    DOCTEST_CHECK(snapshot_sender == 1);
+                    DOCTEST_CHECK((MOX::stardate == previous_date + 1));
+                    DOCTEST_CHECK(TEST_LUA_NETWORK::authority_host == 1);
+                    DOCTEST_CHECK(TEST_LUA_NETWORK::authority_local == 1);
+
+                    MOX::PLAYER_NUM = 0;
+                    NETMOX::net.net_host_id = 4;
+                    MOX::stardate = previous_date;
+                    turn_chat_calls = 0;
+                    NETMOX::Write_Net_Snapshot_Cache(NETMOX::Open_Net_Snapshot_Cache(baseline.size()),
+                        baseline.data(), baseline.size());
+                    NETTURN::Net_Next_Turn();
+                    DOCTEST_CHECK((MOX::stardate == previous_date + 1));
+                    DOCTEST_CHECK((NETMOX::net.host_election_id == 1));
+                    DOCTEST_CHECK((NETMOX::net.host_election_winner_id == 1));
+                    DOCTEST_CHECK((NETMOX::net.local_net_id == -1));
+                    DOCTEST_CHECK((NETMOX::net.net_host_id == 4));
+                    DOCTEST_CHECK((NETMOX::net.sync_state == NET_SYNC_STATE_READY));
+                    DOCTEST_CHECK(TEST_LUA_NETWORK::authority_host == 1);
+                    DOCTEST_CHECK(TEST_LUA_NETWORK::authority_local == 4);
+                }
+                DOCTEST_CHECK(host_turn_count == 3);
+                DOCTEST_CHECK(TEST_LUA_NETWORK::authority_calls == 6);
+            }
+        }
+    }
+
+    struct s_authority_probe {
+        test::s_saved_value<bool> allowed{TEST_LUA_NETWORK::authority_allowed};
+        test::s_saved_value<int> calls{TEST_LUA_NETWORK::authority_calls};
+        test::s_saved_value<int32_t> host{TEST_LUA_NETWORK::authority_host};
+        test::s_saved_value<int32_t> local{TEST_LUA_NETWORK::authority_local};
+        test::s_saved_value<s_net_chat*> chat{CHAT::chat_info};
+        test::s_saved_value<void (*)()> hook{MULTPLAY::g_chat_box_input_loop_hook};
+
+        s_authority_probe() {
+            TEST_LUA_NETWORK::authority_allowed = false;
+            TEST_LUA_NETWORK::authority_calls = 0;
+            MULTPLAY::g_chat_box_input_loop_hook = nullptr;
+        }
+    };
+
     DOCTEST_TEST_CASE_FIXTURE(Network_Flags_Fixture_, "network turns reject Lua authority before host or client execution") {
         struct s_authority_scope {
             bool allowed = TEST_LUA_NETWORK::authority_allowed;
@@ -88,6 +339,130 @@ namespace {
         DOCTEST_CHECK(TEST_LUA_NETWORK::authority_host == 44);
         DOCTEST_CHECK(TEST_LUA_NETWORK::authority_local == 99);
         DOCTEST_CHECK(NETMOX::net.sync_state == NET_SYNC_STATE_NEXT_TURN_READY);
+    }
+
+    DOCTEST_TEST_CASE("repeated turn selection preserves every established host and the local peer identity") {
+        for (int host_slot = 0; host_slot < MAX_PLAYERS; ++host_slot) {
+            Network_Flags_Fixture_ fixture;
+            s_authority_probe probe;
+            for (int i = 0; i < MAX_PLAYERS; ++i) {
+                fixture.players[i].objectives = PLAYER_OBJECTIVE_HUMAN;
+                fixture.players[i].surrender_to = -1;
+            }
+            MOX::PLAYER_NUM = host_slot == 0 ? 1 : 0;
+            const int16_t self_id = fixture.players[MOX::PLAYER_NUM].network_player_id;
+            const int16_t host_id = fixture.players[host_slot].network_player_id;
+            NETMOX::net.net_host_id = self_id;
+            NETMOX::net.host_election_id = host_id;
+            for (int turn = 0; turn < 3; ++turn) {
+                NETMOX::net.host_election_winner_id = 999;
+                DOCTEST_CHECK_THROWS_AS(NETTURN::Net_Next_Turn(), std::runtime_error);
+                CHAT::chat_info = probe.chat.saved;
+                DOCTEST_CHECK((NETMOX::net.local_net_id == host_id));
+                DOCTEST_CHECK((NETMOX::net.host_election_id == host_id));
+                DOCTEST_CHECK((NETMOX::net.host_election_winner_id == host_id));
+                DOCTEST_CHECK((NETMOX::net.net_host_id == self_id));
+                DOCTEST_CHECK(TEST_LUA_NETWORK::authority_host == host_id);
+                DOCTEST_CHECK(TEST_LUA_NETWORK::authority_local == self_id);
+                NETTURN::Net_Init_Host_Election();
+                DOCTEST_CHECK((NETMOX::net.local_net_id == -1));
+                DOCTEST_CHECK((NETMOX::net.host_election_id == host_id));
+            }
+            DOCTEST_CHECK(TEST_LUA_NETWORK::authority_calls == 3);
+        }
+    }
+
+    DOCTEST_TEST_CASE("fallback publishes one authority before packets and Lua are serviced") {
+        for (int fault = 0; fault < 4; ++fault) {
+            for (int local_slot : {0, 2}) {
+                Network_Flags_Fixture_ fixture;
+                s_authority_probe probe;
+                MOX::NUM_PLAYERS = 3;
+                MOX::PLAYER_NUM = local_slot;
+                for (int i = 0; i < 3; ++i) {
+                    fixture.players[i].objectives = PLAYER_OBJECTIVE_HUMAN;
+                    fixture.players[i].surrender_to = -1;
+                }
+                const int16_t departed = fixture.players[1].network_player_id;
+                const int16_t replacement = fixture.players[0].network_player_id;
+                const int16_t self_id = fixture.players[local_slot].network_player_id;
+                NETMOX::net.net_host_id = self_id;
+                NETMOX::net.host_election_id = departed;
+                NETMOX::net.local_net_id = departed;
+                NETMOX::net.host_election_winner_id = departed;
+                if (fault == 0) fixture.players[1].network_player_id = -1;
+                if (fault == 1) fixture.players[1].eliminated = 1;
+                if (fault == 2) fixture.players[1].objectives = PLAYER_OBJECTIVE_DIPLOMATIC;
+                if (fault == 3) NETMOX::net.host_election_id = 999;
+                MULTPLAY::g_chat_box_input_loop_hook = [] {
+                    if (NETMOX::net.local_net_id == MOX::player[0].network_player_id) {
+                        DOCTEST_CHECK((NETMOX::net.host_election_id == NETMOX::net.local_net_id));
+                        DOCTEST_CHECK((NETMOX::net.host_election_winner_id == NETMOX::net.local_net_id));
+                    }
+                };
+                DOCTEST_CHECK_THROWS_AS(NETTURN::Net_Next_Turn(), std::runtime_error);
+                CHAT::chat_info = probe.chat.saved;
+                DOCTEST_CHECK((NETMOX::net.host_election_id == replacement));
+                DOCTEST_CHECK((NETMOX::net.local_net_id == replacement));
+                DOCTEST_CHECK((NETMOX::net.host_election_winner_id == replacement));
+                DOCTEST_CHECK((NETMOX::net.net_host_id == self_id));
+                DOCTEST_CHECK(TEST_LUA_NETWORK::authority_host == replacement);
+                DOCTEST_CHECK(TEST_LUA_NETWORK::authority_local == self_id);
+            }
+        }
+    }
+
+    DOCTEST_TEST_CASE_FIXTURE(Network_Flags_Fixture_, "no eligible host clears stale authority without entering turn execution") {
+        s_authority_probe probe;
+        MOX::NUM_PLAYERS = 1;
+        players[0].objectives = PLAYER_OBJECTIVE_HUMAN;
+        players[0].network_player_id = -1;
+        players[0].surrender_to = -1;
+        NETMOX::net.host_election_id = NETMOX::net.local_net_id = NETMOX::net.host_election_winner_id = 77;
+        MULTPLAY::g_chat_box_input_loop_hook = [] {
+            if (NETMOX::net.host_election_id == -1) throw std::runtime_error("no eligible host");
+        };
+        DOCTEST_CHECK_THROWS_AS(NETTURN::Net_Next_Turn(), std::runtime_error);
+        CHAT::chat_info = probe.chat.saved;
+        DOCTEST_CHECK((NETMOX::net.host_election_id == -1));
+        DOCTEST_CHECK((NETMOX::net.local_net_id == -1));
+        DOCTEST_CHECK((NETMOX::net.host_election_winner_id == -1));
+        DOCTEST_CHECK((NETMOX::net.net_host_id == 200));
+        DOCTEST_CHECK(TEST_LUA_NETWORK::authority_calls == 0);
+    }
+
+    DOCTEST_TEST_CASE("host loss updates snapshot authority and rejects packets from the departed host") {
+        s_turn_snapshot_fixture fixture;
+        s_authority_probe probe;
+        MOX::NUM_PLAYERS = 3;
+        MOX::PLAYER_NUM = 2;
+        fixture.network.players[1].network_player_id = -1;
+        fixture.network.players[1].objectives = PLAYER_OBJECTIVE_DIPLOMATIC;
+        fixture.network.players[2].objectives = PLAYER_OBJECTIVE_HUMAN;
+        fixture.network.players[2].surrender_to = -1;
+        fixture.network.players[2].network_player_id = 9;
+        NETMOX::net.net_host_id = 9;
+        DOCTEST_CHECK_THROWS_AS(NETTURN::Net_Next_Turn(), std::runtime_error);
+        CHAT::chat_info = probe.chat.saved;
+        DOCTEST_CHECK((NETMOX::net.host_election_id == 4));
+        DOCTEST_CHECK((NETMOX::net.local_net_id == 4));
+        DOCTEST_CHECK((NETMOX::net.host_election_winner_id == 4));
+        DOCTEST_CHECK((NETMOX::net.net_host_id == 9));
+        NETMOX::net.sync_state = NET_SYNC_STATE_WAITING_FOR_GAME_DATA;
+        TEST_LUA_NETWORK::Set_Network_Lua_Enabled_(false);
+        std::vector<uint8_t> payload(NETMOX::NETMOX_MAX_GAME_DATA_PAYLOAD_BYTES);
+        const uint32_t size = NETMOX::Encode_Broadcast_Game_Data_Snapshot(payload.data(), payload.size());
+        MAINSCR::Main_Receive_Message(1, 1, NET_PACKET_GAME_DATA_PAYLOAD, size, payload.data());
+        DOCTEST_CHECK((NETMOX::net.network_data_ptr == nullptr));
+        DOCTEST_CHECK(allocate::mark_stack_pos[0] == 0);
+        MAINSCR::Main_Receive_Message(0, 4, NET_PACKET_GAME_DATA_PAYLOAD, size, payload.data());
+        DOCTEST_REQUIRE((NETMOX::net.network_data_ptr != nullptr));
+        DOCTEST_CHECK(memcmp(NETMOX::net.network_data_ptr, payload.data(), size) == 0);
+        DOCTEST_REQUIRE(NETMOX::Decode_Broadcast_Game_Data_Differential(NETMOX::net.network_data_ptr, size, 1) == 1);
+        DOCTEST_CHECK((NETMOX::net.host_election_id == 4));
+        DOCTEST_CHECK((NETMOX::net.net_host_id == 9));
+        allocate::Pop_Block(MOX::screen_seg);
+        NETMOX::net.network_data_ptr = nullptr;
     }
 #endif
 
@@ -245,6 +620,105 @@ DOCTEST_TEST_CASE("returns no host for empty input") {
     DOCTEST_CHECK(NETTURN::Determine_Lowest_Active_Host_Player(static_cast<const s_player*>(nullptr), 0) == -1);
 }
 
+DOCTEST_TEST_CASE("established hosts in every player slot take precedence over lower slots and network ids") {
+    s_player players[MAX_PLAYERS]{};
+    for (int i = 0; i < MAX_PLAYERS; ++i) {
+        players[i].objectives = PLAYER_OBJECTIVE_HUMAN;
+        players[i].network_player_id = 100 - i * 7;
+    }
+    const auto before = std::vector<s_player>(players, players + MAX_PLAYERS);
+    for (int slot = 0; slot < MAX_PLAYERS; ++slot) {
+        DOCTEST_CHECK(NETMOX::Determine_Host_Player(players, MAX_PLAYERS, players[slot].network_player_id) == slot);
+    }
+    DOCTEST_CHECK(memcmp(before.data(), players, sizeof(players)) == 0);
+}
+
+DOCTEST_TEST_CASE("ineligible or missing established hosts fall back to the lowest eligible player slot") {
+    for (int fault = 0; fault < 4; ++fault) {
+        s_player players[3]{};
+        for (int i = 0; i < 3; ++i) {
+            players[i].objectives = PLAYER_OBJECTIVE_HUMAN;
+            players[i].network_player_id = 40 - i;
+        }
+        int16_t established = players[2].network_player_id;
+        if (fault == 0) players[2].network_player_id = -1;
+        if (fault == 1) players[2].eliminated = 1;
+        if (fault == 2) players[2].objectives = PLAYER_OBJECTIVE_DIPLOMATIC;
+        if (fault == 3) established = 99;
+        DOCTEST_CHECK(NETMOX::Determine_Host_Player(players, 3, established) == 0);
+        players[0].network_player_id = -1;
+        DOCTEST_CHECK(NETMOX::Determine_Host_Player(players, 3, established) == 1);
+        players[1].eliminated = 1;
+        DOCTEST_CHECK(NETMOX::Determine_Host_Player(players, 3, established) == (fault == 3 ? 2 : -1));
+    }
+}
+
+DOCTEST_TEST_CASE("host selection rejects unset disconnected and out-of-roster preferences and bounds player counts") {
+    s_player players[MAX_PLAYERS]{};
+    for (int i = 0; i < MAX_PLAYERS; ++i) {
+        players[i].objectives = PLAYER_OBJECTIVE_HUMAN;
+        players[i].network_player_id = -1;
+    }
+    DOCTEST_CHECK(NETMOX::Determine_Host_Player(nullptr, MAX_PLAYERS, 1) == -1);
+    DOCTEST_CHECK(NETMOX::Determine_Host_Player(players, 0, 1) == -1);
+    DOCTEST_CHECK(NETMOX::Determine_Host_Player(players, -1, 1) == -1);
+    DOCTEST_CHECK(NETMOX::Determine_Host_Player(players, MAX_PLAYERS, -1) == -1);
+    DOCTEST_CHECK(NETMOX::Determine_Host_Player(players, MAX_PLAYERS + 1, 1) == -1);
+    DOCTEST_CHECK(NETTURN::Determine_Lowest_Active_Host_Player(players, MAX_PLAYERS + 1) == -1);
+    players[MAX_PLAYERS - 1].network_player_id = 77;
+    DOCTEST_CHECK(NETMOX::Determine_Host_Player(players, MAX_PLAYERS + 1, 77) == MAX_PLAYERS - 1);
+    DOCTEST_CHECK(NETMOX::Determine_Host_Player(players, MAX_PLAYERS - 1, 77) == -1);
+    DOCTEST_CHECK(NETMOX::Determine_Host_Player(players, MAX_PLAYERS, -1) == MAX_PLAYERS - 1);
+}
+
+DOCTEST_TEST_CASE("publishing gameplay authority changes only the three host fields") {
+    s_player players[2]{};
+    players[0].objectives = players[1].objectives = PLAYER_OBJECTIVE_HUMAN;
+    players[0].network_player_id = 4;
+    players[1].network_player_id = 1;
+    s_network network;
+    memset(&network, 0xA5, sizeof(network));
+    network.host_election_id = 1;
+    s_network expected = network;
+    expected.host_election_id = expected.local_net_id = expected.host_election_winner_id = 1;
+    NETMOX::Select_Gameplay_Host(&network, players, 2);
+    DOCTEST_CHECK(memcmp(&expected, &network, sizeof(network)) == 0);
+    expected.host_election_id = expected.local_net_id = expected.host_election_winner_id = -1;
+    NETMOX::Select_Gameplay_Host(&network, nullptr, 2);
+    DOCTEST_CHECK(memcmp(&expected, &network, sizeof(network)) == 0);
+}
+
+DOCTEST_TEST_CASE_FIXTURE(Network_Flags_Fixture_, "No during resolution saves the checkpoint with the human empire") {
+    using namespace TEST_NETTURN_DROP;
+    using test::s_saved_value;
+    s_saved_value silent(MULTPLAY::silent_player_drop);
+    s_saved_value confirm(confirm_hook);
+    s_saved_value simulate(turn_hook);
+    s_saved_value save_ok(save_succeeds);
+    s_saved_value stardate(MOX::stardate);
+    s_saved_value stars(MOX::NUM_STARS);
+    s_saved_value chat_hook(MULTPLAY::g_chat_box_input_loop_hook);
+    MULTPLAY::silent_player_drop = false;
+    save_succeeds = true;
+    MOX::NUM_STARS = 0;
+    MOX::NUM_PLAYERS = 2;
+    players[0].objectives = PLAYER_OBJECTIVE_HUMAN;
+    players[1].objectives = PLAYER_OBJECTIVE_HUMAN;
+    NETMOX::net.num_connected_players = 2;
+    NETMOX::net.local_net_id = NETMOX::net.net_host_id = players[0].network_player_id;
+    NETMOX::net.host_active_player_id = -1;
+    MULTPLAY::g_chat_box_input_loop_hook = [] { NETMOX::net.sync_state = NET_SYNC_STATE_HOST_BEGIN_TURN; };
+    confirm_hook = [](const char*) { return 0; };
+    turn_hook = [] {
+        ++MOX::stardate;
+        NETMOX::Handle_Network_Player_Disconnected(1);
+    };
+    DOCTEST_CHECK_THROWS_AS(NETTURN::Host_Next_Turn(), netcode::session_lost);
+    DOCTEST_CHECK(saved_stardate == stardate.saved);
+    DOCTEST_CHECK(saved_objectives[1] == PLAYER_OBJECTIVE_HUMAN);
+    DOCTEST_CHECK(players[1].objectives == PLAYER_OBJECTIVE_HUMAN);
+}
+
 DOCTEST_TEST_CASE("client next turn preserves a payload that arrives before the final wait loop") {
     s_player players[2]{};
     s_leader_data leaders[MAX_LEADERS]{};
@@ -326,6 +800,156 @@ DOCTEST_TEST_CASE("Lua game data accepts only the elected sender with full decod
 }
 
 DOCTEST_TEST_SUITE("netmox disconnect recovery") {
+
+DOCTEST_TEST_CASE_FIXTURE(Network_Flags_Fixture_, "the turn host decides whether to autosave after a player disconnects") {
+    using namespace TEST_NETTURN_DROP;
+    test::s_saved_value silent(MULTPLAY::silent_player_drop);
+    test::s_saved_value confirm(confirm_hook);
+    test::s_saved_value save_ok(save_succeeds);
+
+    MOX::NUM_PLAYERS = 2;
+    NETMOX::net.net_host_id = players[0].network_player_id;
+    NETMOX::net.sync_state = NET_SYNC_STATE_READY;
+    NETMOX::net.num_connected_players = 2;
+    players[1].objectives = PLAYER_OBJECTIVE_HUMAN;
+    strlcpy(players[1].name, "Orion", sizeof(players[1].name));
+    prompt.clear();
+    saved_slot = -1;
+    ended_for_player = -1;
+    save_succeeds = true;
+    MULTPLAY::silent_player_drop = false;
+
+    bool leaves = false;
+    bool saves = false;
+    bool shows_prompt = true;
+    bool takes_over = true;
+    confirm_hook = [](const char*) -> int {
+        DOCTEST_CHECK(MOX::player[1].objectives == PLAYER_OBJECTIVE_HUMAN);
+        return 1;
+    };
+    DOCTEST_SUBCASE("Yes continues") {}
+    DOCTEST_SUBCASE("No autosaves and leaves") {
+        confirm_hook = [](const char*) -> int {
+            DOCTEST_CHECK(MOX::player[1].objectives == PLAYER_OBJECTIVE_HUMAN);
+            return 0;
+        };
+        leaves = saves = true;
+        takes_over = false;
+    }
+    DOCTEST_SUBCASE("a failed autosave does not leave") {
+        save_succeeds = false;
+        saves = true;
+        confirm_hook = [](const char* message) -> int {
+            DOCTEST_CHECK(MOX::player[1].objectives == PLAYER_OBJECTIVE_HUMAN);
+            if (saved_slot == 9) {
+                DOCTEST_CHECK(std::strstr(message, "Autosave failed") != nullptr);
+                return 1;
+            }
+            return 0;
+        };
+    }
+    DOCTEST_SUBCASE("silent mode skips the prompt") {
+        MULTPLAY::silent_player_drop = true;
+        shows_prompt = false;
+    }
+    DOCTEST_SUBCASE("a non-host does not prompt") {
+        MOX::NUM_PLAYERS = 3;
+        MOX::PLAYER_NUM = 2;
+        NETMOX::net.net_host_id = players[2].network_player_id;
+        players[0].objectives = PLAYER_OBJECTIVE_HUMAN;
+        shows_prompt = false;
+        takes_over = false;
+    }
+
+    bool saved_and_left = false;
+    try {
+        NETMOX::Handle_Network_Player_Disconnected(1);
+    } catch (const netcode::session_lost& ended) {
+        DOCTEST_CHECK(ended.reason == netcode::e_session_end_reason::local_save);
+        saved_and_left = true;
+    }
+    DOCTEST_CHECK(saved_and_left == leaves);
+    DOCTEST_CHECK((!prompt.empty()) == shows_prompt);
+    if (shows_prompt) {
+        DOCTEST_CHECK(prompt.find("Player Orion has disconnected") != std::string::npos);
+    }
+    DOCTEST_CHECK(saved_slot == (saves ? 9 : -1));
+    DOCTEST_CHECK(ended_for_player == (leaves ? 1 : -1));
+    if (saves) {
+        DOCTEST_CHECK(saved_objectives[1] == PLAYER_OBJECTIVE_HUMAN);
+    }
+    DOCTEST_CHECK(players[1].objectives == (takes_over ? PLAYER_OBJECTIVE_DIPLOMATIC : PLAYER_OBJECTIVE_HUMAN));
+    DOCTEST_CHECK(static_cast<int>(players[1].network_player_id) == (takes_over ? -1 : 101));
+}
+
+DOCTEST_TEST_CASE_FIXTURE(Network_Flags_Fixture_, "dropping the player currently supplying orders releases the host wait") {
+    MOX::NUM_PLAYERS = 3;
+    NETMOX::net.local_net_id = NETMOX::net.net_host_id = players[0].network_player_id;
+    NETMOX::net.num_connected_players = 3;
+    NETMOX::net.host_sync_counter = 1;
+    NETMOX::net.host_active_player_id = 1;
+    NETMOX::net.sync_state = NET_SYNC_STATE_HOST_RECEIVING_PLAYER_DATA;
+
+    NETMOX::Handle_Network_Player_Disconnected(1);
+
+    DOCTEST_CHECK(NETMOX::net.sync_state == NET_SYNC_STATE_HOST_WAITING_FOR_ORDERS);
+    DOCTEST_CHECK(NETMOX::net.host_active_player_id == -1);
+    DOCTEST_CHECK(NETMOX::net.host_orders_received_flags[1] == 1);
+    DOCTEST_CHECK(NETMOX::net.host_sync_counter == 2);
+}
+
+DOCTEST_TEST_CASE("a live non-lowest host remains the recovery authority when another client disconnects") {
+    for (int local_slot : {0, 2}) {
+        Network_Flags_Fixture_ fixture;
+        test::s_saved_value silent(MULTPLAY::silent_player_drop);
+        test::s_saved_value confirm(TEST_NETTURN_DROP::confirm_hook);
+        test::s_saved_value prompt(TEST_NETTURN_DROP::prompt);
+        test::s_saved_value stars(MOX::NUM_STARS);
+        MOX::NUM_STARS = 0;
+        MOX::NUM_PLAYERS = 3;
+        MOX::PLAYER_NUM = local_slot;
+        MULTPLAY::silent_player_drop = false;
+        TEST_NETTURN_DROP::prompt.clear();
+        TEST_NETTURN_DROP::confirm_hook = [](const char*) { return 1; };
+        NETMOX::net.net_host_id = fixture.players[local_slot].network_player_id;
+        NETMOX::net.host_election_id = fixture.players[2].network_player_id;
+        NETMOX::net.host_election_winner_id = fixture.players[2].network_player_id;
+        NETMOX::net.local_net_id = -1;
+        NETMOX::net.sync_state = NET_SYNC_STATE_READY;
+        NETMOX::net.num_connected_players = 3;
+        DOCTEST_CHECK(NETMOX::Is_Disconnect_Recovery_Host(1, fixture.players[2].network_player_id));
+        DOCTEST_CHECK_FALSE(NETMOX::Is_Disconnect_Recovery_Host(1, fixture.players[0].network_player_id));
+        NETMOX::Handle_Network_Player_Disconnected(1);
+        DOCTEST_CHECK(TEST_NETTURN_DROP::prompt.empty() == (local_slot != 2));
+        DOCTEST_CHECK((NETMOX::net.host_election_id == 102));
+        DOCTEST_CHECK((NETMOX::net.host_election_winner_id == 102));
+        DOCTEST_CHECK((NETMOX::net.net_host_id == fixture.players[local_slot].network_player_id));
+        DOCTEST_CHECK((fixture.players[1].network_player_id == (local_slot == 2 ? -1 : 101)));
+    }
+}
+
+DOCTEST_TEST_CASE_FIXTURE(Network_Flags_Fixture_, "host disconnect hands authority to an eligible human rather than a connected AI slot") {
+    test::s_saved_value silent(MULTPLAY::silent_player_drop);
+    test::s_saved_value stars(MOX::NUM_STARS);
+    MULTPLAY::silent_player_drop = true;
+    MOX::NUM_STARS = 0;
+    MOX::NUM_PLAYERS = 3;
+    MOX::PLAYER_NUM = 1;
+    players[0].objectives = PLAYER_OBJECTIVE_DIPLOMATIC;
+    NETMOX::net.net_host_id = players[1].network_player_id;
+    NETMOX::net.host_election_id = players[2].network_player_id;
+    NETMOX::net.host_election_winner_id = players[2].network_player_id;
+    NETMOX::net.local_net_id = players[2].network_player_id;
+    NETMOX::net.num_connected_players = 3;
+    DOCTEST_CHECK_FALSE(NETMOX::Is_Disconnect_Recovery_Host(2, players[0].network_player_id));
+    DOCTEST_CHECK(NETMOX::Is_Disconnect_Recovery_Host(2, players[1].network_player_id));
+    NETMOX::Handle_Network_Player_Disconnected(2);
+    DOCTEST_CHECK((players[2].network_player_id == -1));
+    DOCTEST_CHECK((NETMOX::net.host_election_id == 101));
+    DOCTEST_CHECK((NETMOX::net.host_election_winner_id == 101));
+    DOCTEST_CHECK((NETMOX::net.local_net_id == 101));
+    DOCTEST_CHECK((NETMOX::net.net_host_id == 101));
+}
 
 DOCTEST_TEST_CASE("client handles host disconnect when local player becomes recovery coordinator") {
     s_player players[3]{};

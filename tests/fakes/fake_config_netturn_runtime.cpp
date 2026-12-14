@@ -44,6 +44,8 @@ namespace MOX {
     s_player* player;
     int16_t NUM_PLAYERS;
     int32_t stardate;
+    uint16_t FULL_DRAW_SCREEN_FLAG;
+    s_save_game_description save_game_description[10];
 } // namespace MOX
 
 namespace NETMOX {
@@ -65,6 +67,29 @@ namespace NETMOX {
     void __cdecl Human_Surrenders(int32_t) {}
 } // namespace NETMOX
 
+namespace FILEDEF {
+    bool Write_Autosave(const void*, size_t) { return true; }
+}
+
+namespace SAVEGAME {
+    bool Write_Game(SERIAL::Writer_* writer, const char*, uint32_t, std::string*) {
+        writer->Write_Uint8(0);
+        return true;
+    }
+}
+
+namespace game_random {
+    uint32_t __cdecl Get_Random_Seed() { return 0; }
+}
+
+namespace platform {
+    int Show_Yes_No_Message(const char*, const char*) { return 1; }
+}
+
+namespace GENDRAW {
+    int16_t __cdecl Confirmation_Box(const char*) { return 1; }
+}
+
 namespace CMBTFIR2 {
     void __cdecl Save_Artemis_Random_Seed() {}
 } // namespace CMBTFIR2
@@ -82,6 +107,7 @@ namespace MULTPLAY {
 
 namespace fields {
     void __cdecl Assign_Auto_Function(MOX2::action_func_t, int16_t) {}
+    void __cdecl Deactivate_Auto_Function() {}
 } // namespace fields
 
 namespace NEXTTURN {
@@ -135,6 +161,7 @@ namespace allocate {
 } // namespace allocate
 
 namespace netcode {
+    void Net_End_Game_After_Save(int) {}
     int32_t __cdecl Net_Is_Sending() {
         return 0;
     }

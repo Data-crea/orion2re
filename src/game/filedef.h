@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string>
+
 namespace FILEDEF {
     /* Loads ORION2RE.SET into the global settings state and reapplies the saved sound volume. */
     void Load_Game_Settings();
@@ -11,11 +13,14 @@ namespace FILEDEF {
     /* Writes the current game state to a zero-based save slot.
      * slot_index: Save slot index to write.
      */
-    void __cdecl Save_Game(int16_t slot_index);
+    bool __cdecl Save_Game(int16_t slot_index);
+    /** Writes an already-serialized autosave without running UI or network callbacks. */
+    bool Write_Autosave(const void* data, size_t size);
     /* Loads a saved game from a zero-based save slot.
      * slot_index: Save slot index to read.
+     * warning: If non-null, receives nonfatal load warnings instead of displaying them.
      */
-    uint32_t __cdecl Load_Game(int16_t slot_index);
+    uint32_t __cdecl Load_Game(int16_t slot_index, std::string* warning = nullptr);
     extern const char s_Auto_Save_00556938[12];
     /* Reads the saved game type byte from a zero-based save slot.
      * save_slot: Save slot index to inspect.

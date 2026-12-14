@@ -48,9 +48,15 @@ namespace TEST_BOMBING_RANGE {
 namespace TEST_ENGINE_EXPLOSION {
     void Reset_();
     int16_t Destroy_FX_Type_();
+    int16_t Destroy_FX_Count_();
+    void Set_Next_Destroy_FX_Hook_(void (*hook)());
+    void Set_Next_Spherical_Hook_(void (*hook)());
+    int16_t Spherical_Count_();
     int16_t Explosion_Damage_Source_();
     int16_t Spherical_Effect_Type_();
     int16_t Spherical_Damage_();
+    int16_t Spherical_Source_Status_();
+    int16_t Grid_Assignments_();
 } // namespace TEST_ENGINE_EXPLOSION
 
 namespace TEST_FIGHTER_ORDNANCE {
@@ -180,6 +186,88 @@ DOCTEST_TEST_CASE("super fast drive explosions resolve spherical damage") {
     DOCTEST_CHECK(TEST_ENGINE_EXPLOSION::Explosion_Damage_Source_() == 1);
     DOCTEST_CHECK(TEST_ENGINE_EXPLOSION::Spherical_Effect_Type_() == 3);
     DOCTEST_CHECK(TEST_ENGINE_EXPLOSION::Spherical_Damage_() == 42);
+}
+
+DOCTEST_TEST_CASE("super fast drive explosions hit nearby ships before the source is destroyed") {
+    TEST_ENGINE_EXPLOSION::Reset_();
+    MOX::super_fast_flag = 1;
+    MOX::combat_data[1].previous_owner = 0;
+
+    CMBTFIRE::Destroy_Ship(1, 20, 20, 3);
+
+    DOCTEST_CHECK(TEST_ENGINE_EXPLOSION::Spherical_Source_Status_() == 0);
+    DOCTEST_CHECK(MOX::combat_data[1].unit_status == 5);
+}
+
+DOCTEST_TEST_CASE("super fast ship destruction clears web damage and rebuilds the grids") {
+    TEST_ENGINE_EXPLOSION::Reset_();
+    MOX::super_fast_flag = 1;
+    MOX::combat_data[1].plasma_web_damage = 12;
+
+    CMBTFIRE::Destroy_Ship(1, 20, 20, 1);
+
+    DOCTEST_CHECK(MOX::combat_data[1].unit_status == 5);
+    DOCTEST_CHECK(MOX::combat_data[1].plasma_web_damage == 0);
+    DOCTEST_CHECK(TEST_ENGINE_EXPLOSION::Grid_Assignments_() == 1);
+    DOCTEST_CHECK(TEST_ENGINE_EXPLOSION::Spherical_Effect_Type_() == -1);
+}
+
+DOCTEST_TEST_CASE("super fast chained explosions preserve live source ordering and destroy each ship once") {
+    TEST_ENGINE_EXPLOSION::Reset_();
+    TEST_LUA_EVENT::Reset_();
+    MOX::super_fast_flag = 1;
+    MOX::combat_total_ship_count = 3;
+    TEST_ENGINE_EXPLOSION::Set_Next_Spherical_Hook_([] {
+        DOCTEST_CHECK((MOX::combat_data[1].unit_status == 0));
+        TEST_ENGINE_EXPLOSION::Set_Next_Spherical_Hook_([] {
+            DOCTEST_CHECK((MOX::combat_data[1].unit_status == 0));
+            DOCTEST_CHECK((MOX::combat_data[2].unit_status == 0));
+            CMBTFIRE::Destroy_Ship(1, 20, 20, 3);
+        });
+        CMBTFIRE::Destroy_Ship(2, 40, 20, 3);
+    });
+
+    CMBTFIRE::Destroy_Ship(1, 20, 20, 3);
+
+    DOCTEST_CHECK(TEST_ENGINE_EXPLOSION::Spherical_Count_() == 2);
+    DOCTEST_CHECK(TEST_LUA_EVENT::Count_() == 2);
+    DOCTEST_CHECK((MOX::combat_data[1].unit_status == 5));
+    DOCTEST_CHECK((MOX::combat_data[2].unit_status == 5));
+    DOCTEST_CHECK((MOX::combat_data[1].combat_status_flags & COMBAT_STATUS_DESTRUCTION_IN_PROGRESS) == 0);
+    DOCTEST_CHECK((MOX::combat_data[2].combat_status_flags & COMBAT_STATUS_DESTRUCTION_IN_PROGRESS) == 0);
+}
+
+DOCTEST_TEST_CASE("overlapping ship explosions destroy each ship only once") {
+    TEST_ENGINE_EXPLOSION::Reset_();
+    TEST_LUA_EVENT::Reset_();
+    MOX::combat_total_ship_count = 3;
+    constexpr uint8_t teleporter_used = 1;
+    MOX::combat_data[1].combat_status_flags = teleporter_used;
+
+    // Model the blast death sweep before the source is marked destroyed.
+    TEST_ENGINE_EXPLOSION::Set_Next_Destroy_FX_Hook_([] {
+        DOCTEST_CHECK((MOX::combat_data[1].combat_status_flags & COMBAT_STATUS_DESTRUCTION_IN_PROGRESS) != 0);
+        DOCTEST_CHECK((MOX::combat_data[2].combat_status_flags & COMBAT_STATUS_DESTRUCTION_IN_PROGRESS) == 0);
+        TEST_ENGINE_EXPLOSION::Set_Next_Destroy_FX_Hook_([] {
+            DOCTEST_CHECK((MOX::combat_data[2].combat_status_flags & COMBAT_STATUS_DESTRUCTION_IN_PROGRESS) != 0);
+            DOCTEST_CHECK(MOX::combat_data[1].unit_status == 0);
+            if (MOX::combat_data[1].unit_status == 0) {
+                CMBTFIRE::Destroy_Ship(1, 20, 20, 3);
+            }
+        });
+        CMBTFIRE::Destroy_Ship(2, 40, 20, 3);
+        DOCTEST_CHECK((MOX::combat_data[1].combat_status_flags & COMBAT_STATUS_DESTRUCTION_IN_PROGRESS) != 0);
+        DOCTEST_CHECK(MOX::combat_data[2].combat_status_flags == 0);
+        DOCTEST_CHECK(TEST_LUA_EVENT::Last_Event_().destroyed_combat_ship == 2);
+    });
+    CMBTFIRE::Destroy_Ship(1, 20, 20, 3);
+
+    DOCTEST_CHECK(MOX::combat_data[1].combat_status_flags == teleporter_used);
+    DOCTEST_CHECK(MOX::combat_data[1].unit_status == 5);
+    DOCTEST_CHECK(MOX::combat_data[2].unit_status == 5);
+    DOCTEST_CHECK(TEST_ENGINE_EXPLOSION::Destroy_FX_Count_() == 2);
+    DOCTEST_CHECK(TEST_LUA_EVENT::Count_() == 2);
+    DOCTEST_CHECK(TEST_LUA_EVENT::Last_Event_().destroyed_combat_ship == 1);
 }
 
 DOCTEST_TEST_CASE("placing a ship in stasis cuts its continuing effects") {

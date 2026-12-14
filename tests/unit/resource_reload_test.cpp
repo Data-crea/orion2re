@@ -1,6 +1,7 @@
 #include "pch.h"
 
 #include "doctest/doctest.h"
+#include "game/colonize.h"
 #include "game/config_refresh.h"
 #include "game/loader.h"
 #include "config/config_loader.h"
@@ -519,7 +520,61 @@ DOCTEST_TEST_CASE("session settings recover missing and short files without losi
     DOCTEST_CHECK(memcmp(&live, &MOX::settings, sizeof(live)) == 0);
 }
 
-DOCTEST_TEST_CASE("successful file save load requests resource reload even when mods are unchanged") {
+DOCTEST_TEST_CASE("missing startup save returns to the menu without drawing or waiting for input") {
+    Fixture fixture;
+    struct Restore_Menu_State {
+        fs::path path = fs::current_path();
+        void* global_data_seg = MOX::global_data_seg;
+        s_main_menu* menu = MAINMENU::mainmenu;
+        s_animation_header* first_seg = MAINMENU::mainmenu_first_seg;
+        void* game_type_buffer = MAINMENU::_gametype;
+        s_game_popup_fields* popup_fields = LOADSAVE::game_popup_fields;
+        char* save_dates = MOX::save_game_dates;
+        char* save_stardates = MOX::save_game_stardates;
+        int8_t game_type = MOX::game_type;
+        bool show_mod_list = MAINMENU::show_mod_list;
+        int16_t slot = MAINMENU::autoload_save_slot;
+        int16_t screen = MOX::current_screen;
+        uint8_t pan = MOX2::pan_main_menu_panel;
+        uint8_t fade_in = MAINSCR2::main_screen_fade_in_flag;
+        uint16_t full_draw = MOX::FULL_DRAW_SCREEN_FLAG;
+
+        ~Restore_Menu_State() {
+            fs::current_path(path);
+            free((allocate::s_alloc_header*)MOX::global_data_seg - 1);
+            MOX::global_data_seg = global_data_seg;
+            MAINMENU::mainmenu = menu;
+            MAINMENU::mainmenu_first_seg = first_seg;
+            MAINMENU::_gametype = game_type_buffer;
+            LOADSAVE::game_popup_fields = popup_fields;
+            MOX::save_game_dates = save_dates;
+            MOX::save_game_stardates = save_stardates;
+            MOX::game_type = game_type;
+            MAINMENU::show_mod_list = show_mod_list;
+            MAINMENU::autoload_save_slot = slot;
+            MOX::current_screen = screen;
+            MOX2::pan_main_menu_panel = pan;
+            MAINSCR2::main_screen_fade_in_flag = fade_in;
+            MOX::FULL_DRAW_SCREEN_FLAG = full_draw;
+        }
+    } restore;
+    MOX::global_data_seg = allocate::Allocate_Space(0x2800 + MAX_SHIPS - ORIGINAL_MAX_SHIPS);
+    fs::current_path(fixture.root);
+    // Provide only the asset read by menu setup, not the assets needed to draw the menu.
+    fixture.Write("data/MAINMENU.LBX/001", std::string(sizeof(s_animation_header), '\0'));
+    MAINMENU::show_mod_list = true;
+    MAINMENU::autoload_save_slot = 9;
+    MOX::current_screen = SCREEN_MAIN_MENU;
+    MOX2::pan_main_menu_panel = 1;
+
+    MAINMENU::Main_Menu_Screen();
+
+    DOCTEST_CHECK(MAINMENU::autoload_save_slot == -1);
+    DOCTEST_CHECK(MOX::current_screen == SCREEN_MAIN_MENU);
+    DOCTEST_CHECK(MOX2::pan_main_menu_panel == 1);
+}
+
+DOCTEST_TEST_CASE("multiplayer file load restores reservations without rewriting damaged build queues") {
     Fixture fixture;
     std::vector<s_colony> colonies(MAX_COLONIES);
     std::vector<s_planet_data> planets(MAX_PLANETS);
@@ -530,15 +585,70 @@ DOCTEST_TEST_CASE("successful file save load requests resource reload even when 
     MOX::star = stars.data();
     MOX::nebula = nebulas.data();
     MOX::global_data_seg = allocate::Allocate_Space(0x2800 + MAX_SHIPS - ORIGINAL_MAX_SHIPS);
-    MOX::NUM_COLONIES = MOX::planet_count = MOX::NUM_STARS = MOX::NUM_SHIPS = 0;
+    MOX::NUM_COLONIES = 1;
+    MOX::planet_count = 2;
+    MOX::NUM_STARS = MOX::NUM_SHIPS = 1;
     MOX::NUM_NEBULAS = 0;
-    MOX::NUM_PLAYERS = 1;
+    MOX::NUM_PLAYERS = 3;
     MOX::PLAYER_NUM = 0;
-    MOX::game_type = 0;
+    MOX::game_type = 2;
     MOX::max_map_scale = 30;
     MOX::cur_map_scale = 10;
     MOX::player[0].objectives = PLAYER_OBJECTIVE_HUMAN;
     MOX::player[0].surrender_to = -1;
+    strcpy(MOX::player[0].name, "Tom");
+    for (int player_idx = 1; player_idx < MOX::NUM_PLAYERS; ++player_idx) {
+        MOX::player[player_idx] = {};
+        MOX::player[player_idx].objectives = PLAYER_OBJECTIVE_HUMAN;
+        MOX::player[player_idx].surrender_to = -1;
+    }
+    memset(stars[0].planet_index, 0xff, sizeof(stars[0].planet_index));
+    stars[0].planet_index[3] = 0;
+    stars[0].planet_index[1] = 1;
+    stars[0].colonize_player = 0;
+    strcpy(stars[0].name, "Jacob");
+    planets[0].planet_type = PLANET_TYPE_PLANET;
+    planets[0].orbit = 3;
+    planets[0].colony_index = 0;
+    planets[1].planet_type = PLANET_TYPE_PLANET;
+    planets[1].orbit = 1;
+    planets[1].colony_index = -1;
+    planets[1].food_per_farmer = 2;
+    planets[1].max_population = 8;
+    colonies[0].allocated_to = -1;
+    colonies[0].officer = -1;
+    colonies[1].allocated_to = 0; // Reserved, but outside the v7 saved colony records.
+    for (int slot = 0; slot < 7; ++slot) colonies[0].producing[slot] = COLONY_PRODUCTION_NONE;
+    colonies[0].producing[0] = COLBLDG::Colony_Production_From_Ship_Index(0);
+    colonies[0].producing[1] = COLONY_PRODUCTION_REPEAT;
+    colonies[0].producing[2] = BUILDING_RESEARCH_LAB;
+    colonies[0].production_spent = 565;
+    colonies[0].bought_outright = 85;
+    colonies[0].auto_building = 1;
+    const int32_t saved_bc = MOX::player[0].bc;
+    MOX::ship[0].d.ship_type = SHIP_TYPE_COLONY;
+    MOX::ship[0].d.cost = 650;
+    MOX::ship[0].owner = 0;
+    MOX::ship[0].status = 6;
+    MOX::ship[0].officer_index = -1;
+    bool expect_warning = false;
+    DOCTEST_SUBCASE("healthy build needs no warning") {}
+    DOCTEST_SUBCASE("foreign completed ship warns without repairing") {
+        MOX::ship[0].owner = 1;
+        MOX::ship[0].status = 0;
+        expect_warning = true;
+    }
+    DOCTEST_SUBCASE("overlapping queue slots warn without repairing") {
+        colonies[0].producing[3] = COLBLDG::Colony_Production_From_Ship_Index(0);
+        expect_warning = true;
+    }
+    const s_ship_data saved_ship = MOX::ship[0];
+    int16_t saved_queue[7];
+    memcpy(saved_queue, colonies[0].producing, sizeof(saved_queue));
+    for (int zoom = 0; zoom < 4; ++zoom) {
+        fixture.Write("data/BUFFER0.LBX/" + std::to_string(205 + zoom),
+            std::string(sizeof(s_animation_header), '\0'));
+    }
     config::s_effective_config effective;
     config::s_cfg_diagnostic diagnostic;
     bool loaded = false;
@@ -562,7 +672,47 @@ DOCTEST_TEST_CASE("successful file save load requests resource reload even when 
         }
     } restore{prior};
     fs::current_path(fixture.root);
-    DOCTEST_REQUIRE(FILEDEF::Load_Game(0) == 1);
+    std::string warning = "stale warning";
+    DOCTEST_REQUIRE(FILEDEF::Load_Game(0, &warning) == 1);
+    DOCTEST_CHECK(warning.empty() == !expect_warning);
+    if (expect_warning) {
+        DOCTEST_CHECK(warning.find("Tom - Jacob IV") != std::string::npos);
+        DOCTEST_CHECK(warning.find("earlier clean save") != std::string::npos);
+        DOCTEST_CHECK(warning.find("requeue the intended ship there") != std::string::npos);
+        DOCTEST_CHECK(warning.find("start a new game") != std::string::npos);
+        DOCTEST_CHECK(warning.find("No build queues or production were changed") != std::string::npos);
+    }
+    DOCTEST_CHECK((MOX::NUM_SHIPS == 1));
+    DOCTEST_CHECK(memcmp(&saved_ship, &MOX::ship[0], sizeof(saved_ship)) == 0);
+    DOCTEST_CHECK(memcmp(saved_queue, colonies[0].producing, sizeof(saved_queue)) == 0);
+    DOCTEST_CHECK((colonies[0].producing[0] == COLBLDG::Colony_Production_From_Ship_Index(0)));
+    DOCTEST_CHECK((colonies[0].producing[1] == COLONY_PRODUCTION_REPEAT));
+    DOCTEST_CHECK((colonies[0].producing[2] == BUILDING_RESEARCH_LAB));
+    DOCTEST_CHECK((colonies[0].production_spent == 565));
+    DOCTEST_CHECK((colonies[0].bought_outright == 85));
+    DOCTEST_CHECK((colonies[0].auto_building == 1));
+    DOCTEST_CHECK((MOX::player[0].bc == saved_bc));
+    const std::vector<s_ship_data> reservations(MOX::ship, MOX::ship + MAX_SHIPS);
+    s_ship_design design{};
+    design.ship_type = SHIP_TYPE_COLONY;
+    const int16_t first_ship = COLBLDG::Create_Ship_From_Design(1, &design, 0);
+    DOCTEST_REQUIRE(first_ship >= 1);
+    DOCTEST_CHECK((reservations[first_ship].owner == 1));
+    memcpy(MOX::ship, reservations.data(), reservations.size() * sizeof(s_ship_data));
+    MOX::NUM_SHIPS = 1;
+    const int16_t second_ship = COLBLDG::Create_Ship_From_Design(2, &design, 0);
+    DOCTEST_REQUIRE(second_ship >= 1);
+    DOCTEST_CHECK((reservations[second_ship].owner == 2));
+    DOCTEST_CHECK(first_ship != second_ship);
+    memcpy(MOX::ship, reservations.data(), reservations.size() * sizeof(s_ship_data));
+    MOX::NUM_SHIPS = 1;
+    DOCTEST_CHECK((MOX::NUM_COLONIES == 1));
+    DOCTEST_CHECK((planets[1].colony_index == -1));
+    DOCTEST_CHECK((colonies[0].allocated_to == -1));
+    DOCTEST_REQUIRE((colonies[1].allocated_to == 0));
+    COLONIZE::Make_New_Colony(1, 0);
+    DOCTEST_CHECK((planets[1].colony_index == 1));
+    DOCTEST_CHECK((colonies[1].planet == 1));
     DOCTEST_CHECK(CONFIG_REFRESH::Resource_Reload_Pending());
     CONFIG_REFRESH::Reload_Resources_Between_Screens();
     DOCTEST_CHECK_FALSE(CONFIG_REFRESH::Resource_Reload_Pending());

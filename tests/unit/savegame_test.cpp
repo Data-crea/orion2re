@@ -6,6 +6,7 @@
 #include "config/config_snapshot.h"
 #include "game/savegame.h"
 #include "game/save_sections.h"
+#include "game/game_origin.h"
 #include "lua/lua_game_ship_identity.h"
 
 #include <cstdio>
@@ -567,6 +568,58 @@ DOCTEST_TEST_CASE("version 0 ship locations migrate to configured ranges") {
     DOCTEST_CHECK(SAVEGAME::Convert_Legacy_Ship_Location(1500) == 1500);
 }
 
+DOCTEST_TEST_CASE("version 8 preserves game origin and failed loads leave it unchanged") {
+    auto state = std::make_unique<State_>();
+    Bind_State_(*state);
+    Fill_State_(*state);
+    config::s_config_state default_config;
+    DOCTEST_REQUIRE(config::Initialize_Defaults(&default_config));
+    DOCTEST_REQUIRE(config::Commit_State(&default_config));
+    TEST_CONFIG_SNAPSHOT::active_config.baseline.effective.state = default_config;
+    TEST_CONFIG_SNAPSHOT::active_config.required_mods.clear();
+    game_origin::state = {};
+    game_origin::state.date = {2026, 11, 29};
+    strlcpy(game_origin::state.player_names, "_ir_tom", sizeof(game_origin::state.player_names));
+    std::vector<uint8_t> bytes(SAVEGAME::BUFFER_CAPACITY);
+    SERIAL::Writer_ writer(bytes.data(), bytes.size(), "test save overflow");
+    const char description[37] = "Origin round trip";
+    DOCTEST_REQUIRE(SAVEGAME::Write_Game(&writer, description, 123));
+    bytes.resize(writer.Length());
+    game_origin::state.date = {2027, 1, 2};
+    strlcpy(game_origin::state.player_names, "_different", sizeof(game_origin::state.player_names));
+    SAVEGAME::s_metadata metadata = {};
+    s_settings settings = {};
+    uint32_t seed = 0;
+    SERIAL::Reader_ reader(bytes.data(), bytes.size(), "test save underflow", true);
+    DOCTEST_REQUIRE(SAVEGAME::Read_Game(&reader, &metadata, &settings, &seed));
+    DOCTEST_CHECK(game_origin::state.date.year == 2026);
+    DOCTEST_CHECK(game_origin::state.date.month == 11);
+    DOCTEST_CHECK(game_origin::state.date.day == 29);
+    DOCTEST_CHECK(std::string(game_origin::state.player_names) == "_ir_tom");
+
+    for (bool missing : {false, true}) {
+        auto changed = bytes;
+        if (missing) {
+            SERIAL::Writer_ header(changed.data() + changed.size() -
+                game_origin::SERIALIZED_SIZE - SAVEGAME::SECTION_HEADER_SIZE,
+                SAVEGAME::SECTION_HEADER_SIZE, "test section overflow");
+            SAVEGAME::Write_Section_Header(&header, 0, SAVEGAME::SECTION_FORMAT_VERSION,
+                0, game_origin::SERIALIZED_SIZE);
+        } else {
+            changed[changed.size() - game_origin::SERIALIZED_SIZE + 2] = 13;
+        }
+        game_origin::state.date = {2027, 1, 2};
+        SERIAL::Reader_ invalid(changed.data(), changed.size(), "test save underflow", true);
+        std::string error;
+        DOCTEST_CHECK_FALSE(SAVEGAME::Read_Game(&invalid, &metadata, &settings, &seed, &error));
+        DOCTEST_CHECK(error.find("game origin") != std::string::npos);
+        DOCTEST_CHECK(game_origin::state.date.year == 2027);
+        DOCTEST_CHECK(game_origin::state.date.month == 1);
+        DOCTEST_CHECK(game_origin::state.date.day == 2);
+        DOCTEST_CHECK(std::string(game_origin::state.player_names) == "_ir_tom");
+    }
+}
+
 DOCTEST_TEST_CASE("save versions 5 and 6 preserve ship limits and fixed location ranges") {
     auto expected = std::make_unique<State_>();
     auto actual = std::make_unique<State_>();
@@ -928,7 +981,7 @@ DOCTEST_TEST_CASE("latest and version 0 save streams restore the complete persis
         sizeof(int32_t) + sizeof(int8_t) + sizeof(uint16_t);
     constexpr uint32_t fake_lua_snapshot_size = sizeof(uint32_t);
     const uint32_t extension_size = SAVEGAME::Extension_Size(
-        saved_config_size + fake_lua_snapshot_size, 2);
+        saved_config_size + fake_lua_snapshot_size + game_origin::SERIALIZED_SIZE, 3);
     DOCTEST_REQUIRE(extension_size != 0);
     const uint32_t extension_offset = writer.Length() - extension_size;
     constexpr uint32_t colonies_offset = versioned_game_header_size +
@@ -959,7 +1012,7 @@ DOCTEST_TEST_CASE("latest and version 0 save streams restore the complete persis
         &section_count,
         &extension_diagnostic));
     DOCTEST_CHECK((extension_reader.Remaining() == 0));
-    DOCTEST_REQUIRE(section_count == 2);
+    DOCTEST_REQUIRE(section_count == 3);
     DOCTEST_CHECK((sections[0].type == SAVEGAME::SECTION_TYPE_CONFIG));
     DOCTEST_CHECK((sections[0].version == SAVEGAME::SECTION_FORMAT_VERSION));
     DOCTEST_CHECK((sections[0].flags == SAVEGAME::SECTION_FLAG_REQUIRED));
@@ -968,6 +1021,8 @@ DOCTEST_TEST_CASE("latest and version 0 save streams restore the complete persis
     DOCTEST_CHECK((sections[1].version == SAVEGAME::SECTION_FORMAT_VERSION));
     DOCTEST_CHECK((sections[1].flags == SAVEGAME::SECTION_FLAG_REQUIRED));
     DOCTEST_CHECK((sections[1].size == fake_lua_snapshot_size));
+    DOCTEST_CHECK(sections[2].type == SAVEGAME::SECTION_TYPE_ORIGIN);
+    DOCTEST_CHECK(sections[2].size == game_origin::SERIALIZED_SIZE);
     DOCTEST_CHECK(extension_offset > versioned_game_header_size);
 
     constexpr uint32_t antaran_runtime_state_size =
@@ -1233,7 +1288,7 @@ DOCTEST_TEST_CASE("latest and version 0 save streams restore the complete persis
     Clear_State_(actual);
     TEST_CONFIG_SNAPSHOT::reapply_succeeds = false;
     TEST_CONFIG_SNAPSHOT::reapply_error =
-        "package not found: 'saved-balance'";
+        "Required mod 'saved-balance' was not found.";
     SERIAL::Reader_ unavailable_package_reader(
         versioned, writer.Length(), "test save underflow");
     SAVEGAME::s_metadata unavailable_package_metadata = {};
@@ -1244,7 +1299,7 @@ DOCTEST_TEST_CASE("latest and version 0 save streams restore the complete persis
         &unavailable_package_reader, &unavailable_package_metadata, &unavailable_package_settings, &unavailable_package_seed, &unavailable_package_error));
     DOCTEST_CHECK(
         unavailable_package_error ==
-        "Error loading config: package not found: 'saved-balance'");
+        "Cannot load this save: its game configuration could not be restored.\nRequired mod 'saved-balance' was not found.");
     DOCTEST_CHECK(SAVEGAME::Consume_Loaded_Config_Message().empty());
     DOCTEST_CHECK(TEST_CONFIG_SNAPSHOT::commit_count == 1);
     MOX::planet_count = 1;
@@ -1256,13 +1311,57 @@ DOCTEST_TEST_CASE("latest and version 0 save streams restore the complete persis
     DOCTEST_CHECK_FALSE(SAVEGAME::Read_Game(
         &legacy_config_failure_reader, &unavailable_package_metadata, &unavailable_package_settings, &unavailable_package_seed, &unavailable_package_error));
     DOCTEST_CHECK(unavailable_package_error ==
-        "Error loading config: unable to activate vanilla config");
+        "Cannot load this save: its game configuration could not be restored.\nunable to activate vanilla config");
     DOCTEST_CHECK(MOX::planet_count == 1);
     DOCTEST_CHECK((actual.planets[0].food_per_farmer == 77));
     DOCTEST_CHECK(MOX::cur_map_x == 321);
     DOCTEST_CHECK(TEST_CONFIG_SNAPSHOT::commit_count == 1);
     TEST_CONFIG_SNAPSHOT::reapply_succeeds = true;
     TEST_CONFIG_SNAPSHOT::reapply_error.clear();
+
+    struct s_section_error_case {
+        uint32_t index;
+        uint32_t type;
+        uint16_t version;
+        uint16_t flags;
+        const char* message;
+    };
+    const s_section_error_case section_errors[] = {
+        {0, SAVEGAME::SECTION_TYPE_CONFIG, SAVEGAME::SECTION_FORMAT_VERSION + 1, SAVEGAME::SECTION_FLAG_REQUIRED, "Cannot load this save: its 'game configuration' section uses an unsupported format.\nSaved format: 2.\nSupported format: 1."},
+        {1, SAVEGAME::SECTION_TYPE_LUA, SAVEGAME::SECTION_FORMAT_VERSION + 1, SAVEGAME::SECTION_FLAG_REQUIRED, "Cannot load this save: its 'mod data' section uses an unsupported format.\nSaved format: 2.\nSupported format: 1."},
+        {1, SAVEGAME::SECTION_TYPE_CONFIG, SAVEGAME::SECTION_FORMAT_VERSION, SAVEGAME::SECTION_FLAG_REQUIRED, "Cannot load this save: it contains duplicate game configuration data."},
+        {0, 0, SAVEGAME::SECTION_FORMAT_VERSION, 0, "Cannot load this save: required data is missing.\nMissing: game configuration."},
+        {1, 0, SAVEGAME::SECTION_FORMAT_VERSION, 0, "Cannot load this save: required data is missing.\nMissing: mod data."},
+        {0, 0, SAVEGAME::SECTION_FORMAT_VERSION, SAVEGAME::SECTION_FLAG_REQUIRED, "Cannot load this save: it contains required data this game does not recognize. Use a compatible game version."},
+    };
+    for (const auto& failure : section_errors) {
+        DOCTEST_CAPTURE(failure.message);
+        std::vector<uint8_t> changed(versioned, versioned + writer.Length());
+        const uint32_t header_offset = extension_offset + SAVEGAME::EXTENSION_HEADER_SIZE +
+            (failure.index == 0 ? 0 : SAVEGAME::SECTION_HEADER_SIZE + sections[0].size);
+        SERIAL::Writer_ section_writer(changed.data() + header_offset, SAVEGAME::SECTION_HEADER_SIZE, "test section overflow");
+        SAVEGAME::Write_Section_Header(&section_writer, failure.type, failure.version, failure.flags, sections[failure.index].size);
+        SERIAL::Reader_ changed_reader(changed.data(), changed.size(), "test section underflow");
+        std::string error;
+        DOCTEST_CHECK_FALSE(SAVEGAME::Read_Game(&changed_reader, &unavailable_package_metadata, &unavailable_package_settings, &unavailable_package_seed, &error));
+        DOCTEST_CHECK(error == failure.message);
+        DOCTEST_CHECK(MOX::planet_count == 1);
+        DOCTEST_CHECK((actual.planets[0].food_per_farmer == 77));
+        DOCTEST_CHECK(MOX::cur_map_x == 321);
+        DOCTEST_CHECK(TEST_CONFIG_SNAPSHOT::commit_count == 1);
+    }
+
+    {
+        std::vector<uint8_t> changed(versioned, versioned + writer.Length());
+        const size_t format_offset = static_cast<size_t>(sections[0].data - versioned) + sizeof(uint32_t);
+        const uint16_t format = changed[format_offset] | static_cast<uint16_t>(changed[format_offset + 1]) << 8;
+        ++changed[format_offset];
+        SERIAL::Reader_ changed_reader(changed.data(), changed.size(), "test configuration underflow");
+        std::string error;
+        DOCTEST_CHECK_FALSE(SAVEGAME::Read_Game(&changed_reader, &unavailable_package_metadata, &unavailable_package_settings, &unavailable_package_seed, &error));
+        DOCTEST_CHECK(error == "Cannot load this save: The recorded game configuration uses an unsupported format.\nRecorded format: " + std::to_string(format + 1) + ".\nSupported format: " + std::to_string(format) + ".");
+        DOCTEST_CHECK(TEST_CONFIG_SNAPSHOT::commit_count == 1);
+    }
 
     Bind_State_(actual);
     Clear_State_(actual);
@@ -1567,6 +1666,11 @@ DOCTEST_TEST_CASE("save reader rejects invalid and unsupported headers") {
         writer.Write_Int8(0);
         writer.Write_Uint16(SAVEGAME::CURRENT_VERSION + 1);
         SERIAL::Reader_ reader(buffer, writer.Length(), "test underflow");
-        DOCTEST_CHECK_FALSE(SAVEGAME::Read_Game(&reader, &metadata, &settings, &random_seed));
+        std::string error;
+        DOCTEST_CHECK_FALSE(SAVEGAME::Read_Game(&reader, &metadata, &settings, &random_seed, &error));
+        DOCTEST_CHECK(error ==
+            "Cannot load this save: its save format is newer than this game supports.\nSave format: " +
+                std::to_string(SAVEGAME::CURRENT_VERSION + 1) + ".\nHighest supported format: " +
+                std::to_string(SAVEGAME::CURRENT_VERSION) + ". Use a compatible newer game version.");
     }
 }

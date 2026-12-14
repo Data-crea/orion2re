@@ -1191,7 +1191,6 @@ namespace DIP_SCRN {
         current_ambassador = (uint8_t)player_idx;
 
         ERIC::Set_Fade_Percent(0);
-        ERIC::Set_Fade_Speed_Percent(10);
         ERIC::Fast_Fade_Out();
 
         fields::Set_Input_Delay(1);
@@ -1258,7 +1257,6 @@ namespace DIP_SCRN {
         file_ani::Reset_File_Animation_Buffer();
         RUSS::Release_All_Blocks(MOX::screen_seg);
         ERIC::Set_Fade_Percent(0);
-        ERIC::Set_Fade_Speed_Percent(10);
         ERIC::Fast_Fade_Out();
     }
 
@@ -1282,7 +1280,6 @@ namespace DIP_SCRN {
         current_ambassador = static_cast<uint8_t>(player_idx);
         old_response_message = -1;
         ERIC::Set_Fade_Percent(0);
-        ERIC::Set_Fade_Speed_Percent(10);
         ERIC::Fast_Fade_Out();
         fields::Set_Input_Delay(1);
         fields::Clear_Fields();
@@ -1458,7 +1455,6 @@ namespace DIP_SCRN {
         file_ani::Reset_File_Animation_Buffer();
         RUSS::Release_All_Blocks(MOX::screen_seg);
         ERIC::Set_Fade_Percent(0);
-        ERIC::Set_Fade_Speed_Percent(10);
         ERIC::Fast_Fade_Out();
         JIM::jim_current_stream = -1;
         JIM::Play_Background_Music();
@@ -2146,15 +2142,7 @@ namespace DIP_SCRN {
                     case 4:
                         done = 1;
                         if (net_mode == 1) {
-                            net_diplomacy_message.sender_player_id = static_cast<uint8_t>(speaker_player_id);
-                            net_diplomacy_message.target_player_id = static_cast<uint8_t>(listener_player_id);
-                            net_diplomacy_esc_pressed = 1;
-                            net_diplomacy_message.arg2 = -1;
-                            net_diplomacy_message.msg_type = 0x82;
-
-                            NETMOX::Mox_Send_Message(
-                                MOX::player[speaker_player_id].network_player_id, DIP_NET_PACKET_MESSAGE, (uint8_t*)&net_diplomacy_message, 8);
-                            RUSS::Mox_Update();
+                            Send_Repulsive_Diplomacy_Goodbye(speaker_player_id, listener_player_id);
                         }
                         break;
                 }

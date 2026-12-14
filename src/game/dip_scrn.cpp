@@ -124,7 +124,6 @@ namespace DIP_SCRN {
         fields::Deactivate_Auto_Function();
         fields::Clear_Fields();
         ERIC::Set_Fade_Percent(0);
-        ERIC::Set_Fade_Speed_Percent(10);
         ERIC::Fast_Fade_Out();
         DIP_SCRN::Diplomacy_Mouse_Init(player_idx);
 
@@ -1787,10 +1786,7 @@ namespace DIP_SCRN {
                                 break;
                             }
                             case DIP_NET_MSG_SURRENDER: {
-                                response_message = 0;
-                                old_response_message = 0;
-                                Get_Human_Surrender_Message(talker_ambassador);
-                                Diplomacy_Display_Response();
+                                Handle_Net_Diplomacy_Surrender(talker_ambassador, listen_ambassador);
                                 done_flag = 1;
                                 break;
                             }
@@ -2404,24 +2400,6 @@ namespace DIP_SCRN {
                 y_offset += 14;
             }
         }
-    }
-
-    void __cdecl Send_Diplomacy_Handshake(int16_t sender_player_id, int16_t target_player_id) {
-        DIP_SCRN::net_diplomacy_message.sender_player_id = (uint8_t)sender_player_id;
-        DIP_SCRN::net_diplomacy_message.target_player_id = (uint8_t)target_player_id;
-
-        // Note: net_diplomacy_message.arg1 is left uninitialized by this function.
-
-        DIP_SCRN::net_diplomacy_message.arg2 = -1;
-        DIP_SCRN::net_diplomacy_message.msg_type = DIP_NET_MSG_HANDSHAKE;
-
-        NETMOX::Mox_Send_Message(
-            MOX::player[sender_player_id].network_player_id,
-            DIP_NET_PACKET_MESSAGE,
-            &DIP_SCRN::net_diplomacy_message,
-            sizeof(DIP_SCRN::net_diplomacy_message));
-
-        RUSS::Mox_Update();
     }
 
     /**

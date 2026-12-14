@@ -14,6 +14,7 @@
 #include "game/vfs.h"
 #include "lua/lua_game.h"
 #include "lua/lua_game_internal.h"
+#include "lua/lua_game_setup.h"
 #include "lua/lua_game_traits.h"
 #include "lua/lua_game_ship_identity.h"
 #include "lua/lua_network.h"
@@ -51,7 +52,6 @@ namespace {
         const fs::path& relative_path,
         const std::string& source);
     std::string Load_Lua_Fixture_(const fs::path& relative_path);
-    std::string Load_Lua_Source_(const fs::path& relative_path);
     config::s_mod_manifest Runtime_Package_(const std::string& id);
     void Shutdown_Module_Files_(s_module_files* files);
 } // namespace
@@ -131,7 +131,50 @@ TEST_CASE("Lua galaxy generator is exclusive versioned and uses ordinary game ob
     Shutdown_Module_Files_(&files);
 }
 
-TEST_CASE("Lua save restoration does not dispatch galaxy generation") {
+TEST_CASE("Lua new-game postprocessing composes ordered callbacks with topology capability") {
+    s_module_files files;
+    Initialize_Package_Files_(&files, {"early", "late"});
+    Write_Package_File_(&files, "early", "main.lua",
+        "events.on('new_game.postprocess', function(event)\n"
+        "  assert(not pcall(function() event.changed = true end))\n"
+        "  game.systems:get(0).x = 11\n"
+        "end)\n"
+        "events.on('new_game.postprocess', function()\n"
+        "  assert(game.systems:get(0).x == 11)\n"
+        "  game.systems:get(0).x = 22\n"
+        "end)\n");
+    Write_Package_File_(&files, "late", "main.lua",
+        "events.on('new_game.postprocess', function()\n"
+        "  assert(game.systems:get(0).x == 22)\n"
+        "  game.systems:get(0).x = 33\n"
+        "end)\n");
+    const std::vector<config::s_mod_manifest> packages = {
+        Runtime_Package_("late"), Runtime_Package_("early"),
+    };
+    orion2re::lua::s_lua_mod_limits limits;
+    orion2re::lua::s_lua_registry registry;
+    orion2re::lua::s_lua_mod_runtime_set* runtimes = nullptr;
+    config::s_cfg_diagnostic config_diagnostic;
+    REQUIRE(orion2re::lua::Stage_Mod_Runtimes(&packages, &limits,
+        &registry, &runtimes, &config_diagnostic));
+    std::string diagnostic;
+    REQUIRE(orion2re::lua::Check_Network_Mod_Runtime_Compatibility(
+        runtimes, &diagnostic));
+    orion2re::lua::Commit_Mod_Runtimes(&runtimes);
+    TEST_LUA_GAME::Reset_();
+    CHECK_FALSE(orion2re::lua::Has_Active_Galaxy_Generator());
+    REQUIRE(orion2re::lua::Has_Active_New_Game_Postprocess());
+    bool invoked = false;
+    CAPTURE(diagnostic);
+    REQUIRE(orion2re::lua::Dispatch_Active_New_Game_Postprocess(
+        &invoked, &diagnostic));
+    CHECK(invoked);
+    CHECK((MOX::star[0].x == 33));
+    orion2re::lua::Reset_Mod_Runtimes();
+    Shutdown_Module_Files_(&files);
+}
+
+TEST_CASE("Lua save restoration does not dispatch galaxy generation or postprocessing") {
     s_module_files files;
     Initialize_Package_Files_(&files, {"load_observer"});
     Write_Package_File_(&files,
@@ -594,15 +637,6 @@ namespace {
     std::string Load_Lua_Fixture_(const fs::path& relative_path) {
         std::ifstream file(
             fs::path(LUA_MIGRATION_FIXTURE_DIR) / relative_path,
-            std::ios::binary);
-        DOCTEST_REQUIRE(file.good());
-        return {std::istreambuf_iterator<char>(file),
-            std::istreambuf_iterator<char>()};
-    }
-
-    std::string Load_Lua_Source_(const fs::path& relative_path) {
-        std::ifstream file(
-            fs::path(LUA_SOURCE_PACKAGE_DIR) / relative_path,
             std::ios::binary);
         DOCTEST_REQUIRE(file.good());
         return {std::istreambuf_iterator<char>(file),
@@ -1109,7 +1143,7 @@ TEST_CASE("Lua save dispatches configuration changes after migrations") {
         active_runtimes,
         &diagnostic));
     CHECK(diagnostic ==
-        "Lua package and runtime versions differ for package 'example'");
+        "The save records inconsistent versions for mod 'example'.\nMod version: 1.0.0.\nScript data version: 0.9.0.");
     orion2re::lua::s_lua_registry inconsistent_active_registry =
         active_registry;
     inconsistent_active_registry.runtime_packages[0].package_version =
@@ -1119,7 +1153,7 @@ TEST_CASE("Lua save dispatches configuration changes after migrations") {
         active_runtimes,
         &diagnostic));
     CHECK(diagnostic ==
-        "Lua package and runtime versions differ for package 'example'");
+        "The loaded configuration has inconsistent versions for mod 'example'.\nMod version: 2.0.0.\nScript data version: 2.1.0.");
     REQUIRE(orion2re::lua::Restore_Lua_Save_Snapshot(&snapshot,
         &active_registry,
         active_runtimes,
@@ -1311,7 +1345,8 @@ TEST_CASE("Lua network setup records are bounded and exact") {
     Initialize_Module_Files_(&files);
     Write_Module_(&files,
         "main.lua",
-        "events.on('game.initialized', function() end)\n");
+        "events.on('game.initialized', function() end)\n"
+        "events.on('new_game.postprocess', function() end)\n");
     const std::vector<config::s_mod_manifest> packages = {
         Runtime_Package_("example"),
     };
@@ -1398,7 +1433,7 @@ TEST_CASE("Lua network setup records are bounded and exact") {
     orion2re::lua::s_lua_registry reordered =
         *orion2re::lua::Get_Active_Registry();
     REQUIRE(reordered.runtime_packages.size() == 1);
-    REQUIRE(reordered.runtime_packages[0].callbacks.size() == 1);
+    REQUIRE(reordered.runtime_packages[0].callbacks.size() == 2);
     reordered.runtime_packages[0].callbacks[0].registration_ordinal = 1;
     CHECK_FALSE(orion2re::lua::Validate_Lua_Network_Setup_Offer(&offer,
         &reordered,
@@ -1707,16 +1742,23 @@ TEST_CASE("Lua new-game setup callbacks execute only on the gameplay host") {
     const auto prior_game_type = MOX::game_type;
     orion2re::lua::game::s_technology_setup_event event;
     std::string diagnostic;
-    MOX::game_type = 2;
-    REQUIRE(orion2re::lua::game::Technology_Setup(&event, &diagnostic));
+    MOX::game_type = 3;
     auto* runtime = orion2re::lua::Find_Mod_Runtime(
         const_cast<orion2re::lua::s_lua_mod_runtime_set*>(
             orion2re::lua::Get_Active_Mod_Runtimes()),
         "example");
     REQUIRE(runtime != nullptr);
+    std::vector<uint8_t> before_host_setup;
+    REQUIRE(orion2re::lua::Serialize_Mod_Storage(
+        runtime, &before_host_setup, &diagnostic));
+    {
+        orion2re::lua::game::s_network_new_game_host_scope host_setup;
+        REQUIRE(orion2re::lua::game::Technology_Setup(&event, &diagnostic));
+    }
     std::vector<uint8_t> host_storage;
     REQUIRE(orion2re::lua::Serialize_Mod_Storage(
         runtime, &host_storage, &diagnostic));
+    CHECK(host_storage != before_host_setup);
 
     std::vector<uint8_t> network_state(
         orion2re::lua::LUA_NETWORK_MAX_BYTES);
@@ -1760,7 +1802,6 @@ TEST_CASE("Lua new-game setup callbacks execute only on the gameplay host") {
         runtime, &reconstructed_storage, &diagnostic));
     CHECK(reconstructed_storage == expected_authority_storage);
 
-    MOX::game_type = 3;
     const std::vector<uint8_t> before_client_setup = reconstructed_storage;
     REQUIRE(orion2re::lua::game::Technology_Setup(&event, &diagnostic));
     std::vector<uint8_t> client_storage;
@@ -1824,7 +1865,7 @@ TEST_CASE("Lua source hash mismatch can be allowed for mod development") {
     CHECK_FALSE(orion2re::lua::Compare_Registry_Save_Compatibility(
         &saved, &active, false, &diagnostic));
     CHECK(diagnostic ==
-        "loaded Lua file content differs: 'mods/example/main.lua'");
+        "Scripts in mod 'example' differ from the required configuration. Use the matching mod files.");
     CHECK(orion2re::lua::Compare_Registry_Save_Compatibility(
         &saved, &active, true, &diagnostic));
     CHECK(diagnostic.empty());
@@ -1833,7 +1874,7 @@ TEST_CASE("Lua source hash mismatch can be allowed for mod development") {
     CHECK_FALSE(orion2re::lua::Compare_Registry_Save_Compatibility(
         &saved, &active, true, &diagnostic));
     CHECK(diagnostic ==
-        "synchronized gameplay/technology configuration differs");
+        "Gameplay rules differ from the required configuration. Use matching mod versions and gameplay settings.");
     CHECK(orion2re::lua::Compare_Registry_Save_Compatibility(
         &saved, &active, true, &diagnostic, false));
     CHECK(diagnostic.empty());
@@ -1848,6 +1889,70 @@ TEST_CASE("Lua source hash mismatch can be allowed for mod development") {
     CHECK(orion2re::lua::Compare_Registry_Save_Compatibility(
         &saved, &active, false, &diagnostic));
     CHECK(diagnostic.empty());
+}
+
+TEST_CASE("Lua compatibility errors distinguish mod lists APIs storage and script changes") {
+    using namespace orion2re::lua;
+    s_lua_registry required;
+    required.packages_high_to_low_priority = {{"example", "1.0.0"}, {"core", "1.0.0"}};
+    required.runtime_packages.resize(1);
+    auto& runtime = required.runtime_packages[0];
+    runtime.package_id = "example";
+    runtime.package_version = "1.0.0";
+    runtime.api = 1;
+    runtime.storage_version = 1;
+    runtime.sources = {{"mods/example/main.lua", "hash"}};
+    required.fingerprint = "identity";
+    s_lua_registry loaded = required;
+    std::string expected;
+    SUBCASE("different mod set with the same count") {
+        loaded.packages_high_to_low_priority[1].id = "other";
+        expected = "The required and loaded mod lists differ.\nRequired mods: 'example', 'core'.\nLoaded mods: 'example', 'other'.";
+    }
+    SUBCASE("different mod count") {
+        loaded.packages_high_to_low_priority.pop_back();
+        expected = "The required and loaded mod lists differ.\nRequired mods: 'example', 'core'.\nLoaded mods: 'example'.";
+    }
+    SUBCASE("different priority") {
+        std::swap(loaded.packages_high_to_low_priority[0], loaded.packages_high_to_low_priority[1]);
+        expected = "Mod priority differs from the required configuration.\nRequired priority (highest first): 'example', 'core'.\n"
+                   "Loaded priority (highest first): 'core', 'example'.";
+    }
+    SUBCASE("different API") {
+        loaded.runtime_packages[0].api = 2;
+        expected = "Mod 'example' uses a different scripting API.\nRequired: 1.\nLoaded: 2.";
+    }
+    SUBCASE("different storage format") {
+        loaded.runtime_packages[0].storage_version = 2;
+        expected = "Mod 'example' uses a different save-data format.\nRequired: 1.\nLoaded: 2.";
+    }
+    SUBCASE("different callback registrations") {
+        loaded.runtime_packages[0].callbacks.push_back({});
+        expected = "Mod 'example' registers different script callbacks from the required configuration.";
+    }
+    SUBCASE("additional script") {
+        loaded.runtime_packages[0].sources.push_back({"mods/example/extra.lua", "extra"});
+        expected = "Mod 'example' loads a different set of scripts.\nRequired script count: 1.\nLoaded script count: 2.";
+    }
+    SUBCASE("different script set with the same count") {
+        loaded.runtime_packages[0].sources[0].path = "mods/example/other.lua";
+        expected = "Mod 'example' loads a different set of scripts.\nRequired script count: 1.\nLoaded script count: 1.";
+    }
+    SUBCASE("changed script contents") {
+        loaded.runtime_packages[0].sources[0].source_hash = "changed";
+        expected = "Scripts in mod 'example' differ from the required configuration. Use the matching mod files.";
+    }
+    SUBCASE("different scripting engine") {
+        loaded.lua_version = "different";
+        expected = "The scripting engine version differs.\nRequired version: " + required.lua_version +
+            ".\nThis game uses: different. Use a compatible game version.";
+    }
+    std::string diagnostic;
+    CHECK_FALSE(Compare_Registry_Fingerprints(&required, &loaded, &diagnostic));
+    CHECK(diagnostic == expected);
+    CHECK(diagnostic.find("mods/") == std::string::npos);
+    CHECK_FALSE(Compare_Registry_Save_Compatibility(&required, &loaded, false, &diagnostic));
+    CHECK(diagnostic == expected);
 }
 
 TEST_CASE("Lua mod runtime retains callbacks globals and storage") {
@@ -2256,13 +2361,17 @@ TEST_CASE("combat beam damage rules use package order and immutable context") {
     Shutdown_Module_Files_(&files);
 }
 
-TEST_CASE("planet generated event implements the legacy deposit behavior") {
+TEST_CASE("planet generated callbacks compose writes in package order") {
     s_module_files files;
     Initialize_Package_Files_(&files, {"high", "low"});
     Write_Package_File_(&files,
         "low",
         "main.lua",
-        Load_Lua_Source_("v150i/content/deposits.lua"));
+        "events.on('planet.generated', function(event)\n"
+        "  local planet = game.planets:get(event.planet_id)\n"
+        "  planet.minerals = defines.minerals.abundant\n"
+        "  planet.gravity = defines.gravity.normal\n"
+        "end)\n");
     Write_Package_File_(&files,
         "high",
         "main.lua",
@@ -2311,12 +2420,14 @@ TEST_CASE("planet generated event implements the legacy deposit behavior") {
     CHECK(MOX::planet[1].mineral_class == MINERAL_RESOURCE_ABUNDANT);
     CHECK(MOX::planet[1].gravity_class == PLANET_GRAVITY_NORMAL_G);
 
-    MOX::game_type = 2;
+    MOX::game_type = 3;
     MOX::planet[1].mineral_class = MINERAL_RESOURCE_POOR;
     MOX::planet[1].gravity_class = PLANET_GRAVITY_LOW_G;
-    orion2re::lua::game::Planet_Generated(&event);
+    {
+        orion2re::lua::game::s_network_new_game_host_scope host_setup;
+        orion2re::lua::game::Planet_Generated(&event);
+    }
     CHECK(MOX::planet[1].mineral_class == MINERAL_RESOURCE_ABUNDANT);
-    MOX::game_type = 3;
     MOX::planet[1].mineral_class = MINERAL_RESOURCE_POOR;
     MOX::planet[1].gravity_class = PLANET_GRAVITY_LOW_G;
     orion2re::lua::game::Planet_Generated(&event);
@@ -2423,7 +2534,7 @@ TEST_CASE("Lua save snapshot restores storage and load-derived transient state a
         missing_storage_runtime,
         &diagnostic));
     CHECK(diagnostic ==
-        "Lua storage package count differs from active runtime");
+        "The saved mod data does not match the loaded scripting mods.\nSaved data for mods: (none).\nLoaded scripting mods: 'example'.");
     orion2re::lua::Destroy_Mod_Runtime_Set(missing_storage_runtime);
 
     orion2re::lua::s_lua_registry restored_registry;
@@ -2480,7 +2591,7 @@ TEST_CASE("Lua save snapshot restores storage and load-derived transient state a
     rejected_registry.fingerprint = "changed sources";
     CHECK_FALSE(orion2re::lua::Restore_Lua_Save_Snapshot(
         &decoded, &rejected_registry, rejected, &diagnostic));
-    CHECK(diagnostic.find("loaded Lua file content differs") !=
+    CHECK(diagnostic.find("Scripts in mod 'example' differ") !=
         std::string::npos);
     orion2re::lua::allow_source_hash_mismatch = true;
     CHECK(orion2re::lua::Restore_Lua_Save_Snapshot(
@@ -2502,7 +2613,7 @@ TEST_CASE("Lua save snapshot restores storage and load-derived transient state a
         &diagnostic,
         false,
         true));
-    CHECK(diagnostic.find("synchronized gameplay/technology") !=
+    CHECK(diagnostic.find("Gameplay rules differ") !=
         std::string::npos);
     CHECK(orion2re::lua::Get_Active_Mod_Runtimes() ==
         committed_before_failure);

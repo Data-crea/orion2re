@@ -7,6 +7,7 @@
 #include "config/config_snapshot.h"
 #include "game/netstart_roster.h"
 #include "game/serialization.h"
+#include "lua/lua_game_setup.h"
 #include "lua/lua_mod_runtime.h"
 #include "lua/lua_network.h"
 
@@ -284,11 +285,12 @@ namespace NETSTART {
 #ifdef ORION2RE_EXT
         ext_mp_guard.set(ext::MP_NONE);  // OrionLayer, open fix 51. Race selection (51) or the pick list follow with their own.
 #endif
+        s_net_pack_network_sync_status sync_status{MOX::nebula_screen_seg != nullptr};
         if (NETMOX::net.sync_state == NET_SYNC_STATE_CLIENT_SELECT_RACE) {
-            NETMOX::Mox_Send_Message(NETMOX::net.host_election_id, NET_PACKET_NETWORK_SYNC_STATUS, &MOX::nebula_screen_seg, sizeof(MOX::nebula_screen_seg));
+            NETMOX::Mox_Send_Message(NETMOX::net.host_election_id, NET_PACKET_NETWORK_SYNC_STATUS, &sync_status, sizeof(sync_status));
             result = (uint8_t)NETSTART::Net_Select_Race();
         } else if (NETMOX::net.sync_state == NET_SYNC_STATE_CLIENT_PICK_POSITION) {
-            NETMOX::Mox_Send_Message(NETMOX::net.host_election_id, NET_PACKET_NETWORK_SYNC_STATUS, &MOX::nebula_screen_seg, sizeof(MOX::nebula_screen_seg));
+            NETMOX::Mox_Send_Message(NETMOX::net.host_election_id, NET_PACKET_NETWORK_SYNC_STATUS, &sync_status, sizeof(sync_status));
             result = (uint8_t)NETSTART::Net_Pick_Position();
             if (!result) {
                 NETMOX::net.sync_state = NET_SYNC_STATE_IDLE;
@@ -470,13 +472,18 @@ namespace NETSTART {
         fields::Clear_Fields();
         fields::Deactivate_Auto_Function();
 
-        if (!INITGAME::Init_New_Game(
+        bool initialized;
+        {
+            orion2re::lua::game::s_network_new_game_host_scope host_setup;
+            initialized = INITGAME::Init_New_Game(
                 (int16_t)MOX::settings.game_difficulty,
                 (int16_t)MOX::settings.galaxy_size,
                 (int16_t)MOX::settings.galaxy_age,
                 NEWGAME::Player_Count_For_Initialization(),
                 (int16_t)MOX::settings.strategic_combat_flag,
-                (int16_t)MOX::settings.starting_civilization_level)) {
+                (int16_t)MOX::settings.starting_civilization_level);
+        }
+        if (!initialized) {
             NETMOX::net.sync_state = NET_SYNC_STATE_IDLE;
             MOX::current_screen = SCREEN_MULTI_PLAYER;
             Mox_Net_Uninit();
@@ -569,6 +576,8 @@ namespace NETSTART {
         orion2re::lua::Reset_Lua_Network_Session();
         netcode::Net_Uninit();
         NETMOX::Clear_Leader_Deassignments();
+        free(NETMOX::net_snapshot_cache.buffer);
+        NETMOX::net_snapshot_cache = {};
 
         for (int i = 0; i < MAX_PLAYERS; ++i) {
             MOX::player[i].network_player_id = -1;

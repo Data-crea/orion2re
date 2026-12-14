@@ -127,6 +127,8 @@ The session list refreshes periodically. If a game is not shown, wait for anothe
 
 The host chooses Load Game from Multiplayer and selects the saved game. Other players join the host's new session in the same way as for a new game. The host sends the saved game state, configuration, and script state to the participants; only the host needs to select the save file.
 
+The loading host may take any available human position. That player remains the gameplay host while connected and active; choosing a higher-numbered position does not transfer turn processing to player 0.
+
 Keep compatible versions of the required mods installed on every computer. A missing or incompatible mod or script can prevent the save from loading. Human positions without a connected player become AI-controlled when the loaded session begins.
 
 ## End turns
@@ -136,6 +138,14 @@ Ending a turn marks that player as done and does not display the ordinary single
 ## Disconnects and recovery
 
 If a player disconnects, that empire becomes AI-controlled and the remaining players can continue when the connection state permits it. A disconnected player cannot rejoin a game that is already running.
+
+The turn host is asked before the empire is handed over to AI. **Yes** hands over control and continues the game. **No** writes an autosave (`SAVE10.GAM`) without changing the disconnected player's empire to AI, then ends the game for everyone. The other players receive a notice and return to the main menu. If the drop interrupts turn resolution, the autosave uses the checkpoint taken before resolution began. If saving fails, the prompt stays open.
+
+To keep the previous behavior and continue without a prompt, add this local setting to the host's `data/orion2re.cfg`:
+
+```text
+multiplayer silent_player_drop = true;
+```
 
 To bring that player back, save the game, leave the current session, and create a new multiplayer session by loading the save. Use the same game build and compatible mod versions. A position without a returning player can remain assigned to AI.
 

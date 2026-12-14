@@ -62,10 +62,59 @@ namespace MOX {
     s_leader_data* leaders = nullptr;
     s_colony* colony = nullptr;
     int16_t bill_savegame[6] = {};
+    uint16_t FULL_DRAW_SCREEN_FLAG;
+    s_save_game_description save_game_description[10];
 } // namespace MOX
 
+namespace TEST_NETTURN_DROP {
+    int (*confirm_hook)(const char*) = nullptr;
+    void (*turn_hook)() = nullptr;
+    std::string prompt;
+    int16_t saved_slot = -1;
+    int ended_for_player = -1;
+    uint8_t saved_objectives[MAX_PLAYERS];
+    int32_t saved_stardate;
+    bool save_succeeds = true;
+    int uninit_calls;
+}
+
+namespace FILEDEF {
+    bool Write_Autosave(const void* data, size_t size) {
+        TEST_NETTURN_DROP::saved_slot = 9;
+        SERIAL::Reader_ reader(data, static_cast<uint32_t>(size), "invalid test autosave");
+        TEST_NETTURN_DROP::saved_stardate = reader.Read_Int32();
+        reader.Read_Bytes(TEST_NETTURN_DROP::saved_objectives, MAX_PLAYERS);
+        return TEST_NETTURN_DROP::save_succeeds;
+    }
+}
+
+namespace SAVEGAME {
+    bool Write_Game(SERIAL::Writer_* writer, const char*, uint32_t, std::string*) {
+        writer->Write_Int32(MOX::stardate);
+        for (int i = 0; i < MAX_PLAYERS; ++i) {
+            writer->Write_Uint8(i < MOX::NUM_PLAYERS ? MOX::player[i].objectives : 0);
+        }
+        return true;
+    }
+}
+
+namespace platform {
+    int Show_Yes_No_Message(const char*, const char* message) {
+        TEST_NETTURN_DROP::prompt = message;
+        return TEST_NETTURN_DROP::confirm_hook != nullptr ? TEST_NETTURN_DROP::confirm_hook(message) : 1;
+    }
+}
+
+#ifndef TEST_REAL_MAIN_RECEIVE
+namespace NETTURN {
+    void Confirm_Player_Drop(int) {}
+}
+#endif
+
 namespace NETSTART {
-    void __cdecl Mox_Net_Uninit() {}
+    void __cdecl Mox_Net_Uninit() {
+        ++TEST_NETTURN_DROP::uninit_calls;
+    }
 } // namespace NETSTART
 
 namespace CMBTFIR2 {
@@ -87,6 +136,7 @@ namespace MULTPLAY {
 
 namespace fields {
     void __cdecl Assign_Auto_Function(MOX2::action_func_t, int16_t) {}
+    void __cdecl Deactivate_Auto_Function() {}
 } // namespace fields
 
 namespace ERICNET {
@@ -104,7 +154,9 @@ namespace RUSS {
         sound::Sound_Update();
         NETMOX::Mox_Net_Update();
     }
-    void __cdecl Make_Player_Into_AI(int) {}
+    void __cdecl Make_Player_Into_AI(int player_idx) {
+        MOX::player[player_idx].objectives = PLAYER_OBJECTIVE_DIPLOMATIC;
+    }
 } // namespace RUSS
 
 namespace TEST_NETMOX_UI {
@@ -130,8 +182,16 @@ namespace COLCALC {
 } // namespace COLCALC
 
 namespace NEXTTURN {
-    void __cdecl Next_Turn() {}
+    void __cdecl Next_Turn() {
+        if (TEST_NETTURN_DROP::turn_hook != nullptr) {
+            TEST_NETTURN_DROP::turn_hook();
+        }
+    }
 } // namespace NEXTTURN
+
+namespace TEST_NETTURN_SYNC {
+    void (*combat_hook)() = nullptr;
+}
 
 namespace COMBFIND {
     s_combfind_star_has_player* current_star_has_player = nullptr;
@@ -139,7 +199,9 @@ namespace COMBFIND {
     s_combfind_star_has_player (*star_has_player)[MAX_STARS + 1][MAX_PLAYERS] = nullptr;
     uint8_t (*star_has_nonplayer)[MAX_STARS + 1] = nullptr;
 
-    void __cdecl Client_Combat_Loop() {}
+    void __cdecl Client_Combat_Loop() {
+        if (TEST_NETTURN_SYNC::combat_hook != nullptr) TEST_NETTURN_SYNC::combat_hook();
+    }
     void __cdecl Do_Net_Combat_Update(bool) {}
     void __cdecl Copy_Target_Info(s_combfind_target*) {}
     int16_t __cdecl Target_Colony_To_Planet(int16_t colony_idx) {
@@ -182,6 +244,7 @@ namespace diplomac {
 
 namespace GENDRAW {
     void __cdecl Message_Box(char const*) {}
+    int16_t __cdecl Confirmation_Box(const char*) { return 1; }
 } // namespace GENDRAW
 
 namespace DIP_SCRN {
@@ -194,6 +257,9 @@ namespace CMBTMOV1 {
 } // namespace CMBTMOV1
 
 namespace netcode {
+    void Net_End_Game_After_Save(int player_idx) {
+        TEST_NETTURN_DROP::ended_for_player = player_idx;
+    }
     void (*g_net_update_hook)() = nullptr;
     void (*g_net_send_hook)(int32_t, int16_t, void*, uint32_t) = nullptr;
 

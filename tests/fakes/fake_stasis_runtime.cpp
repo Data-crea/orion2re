@@ -17,9 +17,15 @@ namespace {
     bool has_transporters;
     int16_t ship_center_offsets[4];
     int16_t destroy_fx_type;
+    int16_t destroy_fx_count;
+    void (*destroy_fx_hook)();
+    void (*spherical_hook)();
+    int16_t spherical_count;
     int16_t explosion_damage_source;
     int16_t spherical_effect_type;
     int16_t spherical_damage;
+    int16_t spherical_source_status;
+    int16_t grid_assignments;
     int16_t missile_hits;
     int16_t crew_kills;
     int16_t last_crew_kill_count;
@@ -103,13 +109,35 @@ namespace TEST_ENGINE_EXPLOSION {
         MOX::super_fast_flag = 0;
         CMBTFIRE::broken_engine_explodes = 1;
         destroy_fx_type = -1;
+        destroy_fx_count = 0;
+        destroy_fx_hook = nullptr;
+        spherical_hook = nullptr;
+        spherical_count = 0;
         explosion_damage_source = -1;
         spherical_effect_type = -1;
         spherical_damage = -1;
+        spherical_source_status = -1;
+        grid_assignments = 0;
     }
 
     int16_t Destroy_FX_Type_() {
         return destroy_fx_type;
+    }
+
+    int16_t Destroy_FX_Count_() {
+        return destroy_fx_count;
+    }
+
+    void Set_Next_Destroy_FX_Hook_(void (*hook)()) {
+        destroy_fx_hook = hook;
+    }
+
+    void Set_Next_Spherical_Hook_(void (*hook)()) {
+        spherical_hook = hook;
+    }
+
+    int16_t Spherical_Count_() {
+        return spherical_count;
     }
 
     int16_t Explosion_Damage_Source_() {
@@ -122,6 +150,14 @@ namespace TEST_ENGINE_EXPLOSION {
 
     int16_t Spherical_Damage_() {
         return spherical_damage;
+    }
+
+    int16_t Spherical_Source_Status_() {
+        return spherical_source_status;
+    }
+
+    int16_t Grid_Assignments_() {
+        return grid_assignments;
     }
 }
 
@@ -256,6 +292,7 @@ namespace MOX {
     int16_t bio_weapon_flag;
     uint16_t apply_damage_to_planet;
     int16_t super_fast_flag;
+    int16_t cur_ship;
     int16_t ranged_to_hit_penalty[9];
     int16_t ranged_damage_penalty[9];
     s_combat_bomb_result combat_bomb_result;
@@ -353,6 +390,10 @@ namespace COMBAT1 {
     void __cdecl Remove_Continuing_Effect_Specials(int16_t source_idx) {
         cleanup_sources[cleanup_count++] = source_idx;
     }
+
+    void __cdecl Assign_Combat_Grids(int16_t) {
+        ++grid_assignments;
+    }
 }
 
 namespace CMBTDRW1 {
@@ -440,12 +481,25 @@ namespace CMBTSPEC {
     void __cdecl Destroy_Ship_FX(
         int16_t ship_idx, int16_t, int16_t, int16_t explosion_type) {
         destroy_fx_type = explosion_type;
+        ++destroy_fx_count;
+        if (destroy_fx_hook != nullptr) {
+            auto hook = destroy_fx_hook;
+            destroy_fx_hook = nullptr;
+            hook();
+        }
         MOX::combat_data[ship_idx].unit_status = 5;
     }
 
     void __cdecl Do_Spherical_SFX(
-        int16_t, int16_t, int16_t, int16_t effect_type, int16_t damage) {
+        int16_t source_ship_idx, int16_t, int16_t, int16_t effect_type, int16_t damage) {
         spherical_effect_type = effect_type;
         spherical_damage = damage;
+        spherical_source_status = MOX::combat_data[source_ship_idx].unit_status;
+        ++spherical_count;
+        if (spherical_hook != nullptr) {
+            auto hook = spherical_hook;
+            spherical_hook = nullptr;
+            hook();
+        }
     }
 }

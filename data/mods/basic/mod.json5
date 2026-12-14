@@ -1,0 +1,14 @@
+{
+  id: "basic",
+  aliases: ["v150"],
+  name: "Basic",
+  description: "Basic mod",
+  version: "26.11",
+  compatible_versions: "<26.11",
+
+  requires: {
+    engine: ">=2.0.0 <3.0.0",
+  },
+
+  config: "config/main.cfg",
+}

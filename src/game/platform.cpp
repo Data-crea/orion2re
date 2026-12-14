@@ -5,6 +5,7 @@
 
 #include "config/config_runtime.h"
 #include "game/scalers/scaler.h"
+#include "vfs.h"
 
 int16_t g_cached_mouse_x;
 int16_t g_cached_mouse_y;
@@ -31,6 +32,41 @@ namespace platform {
         constexpr int32_t k_cursor_dimension = 24;
         constexpr int32_t k_cursor_pixel_count = k_cursor_dimension * k_cursor_dimension;
         constexpr uint16_t k_input_queue_capacity = 256;
+
+        void Set_Window_Icon(SDL_Window* window) {
+            s_vfs_file* file = vfs::fopen("orion2re.bmp", "rb");
+            if (file == nullptr) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "platform: window icon 'orion2re.bmp' not found");
+                return;
+            }
+            const int32_t size = vfs::fsize(file);
+            if (size <= 0 || size > 1024 * 1024) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "platform: invalid window icon size: %d", size);
+                vfs::fclose(file);
+                return;
+            }
+            std::vector<uint8_t> bytes((size_t)size);
+            const size_t bytes_read = vfs::fread(bytes.data(), 1, bytes.size(), file);
+            vfs::fclose(file);
+            if (bytes_read != bytes.size()) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "platform: failed to read window icon");
+                return;
+            }
+            SDL_IOStream* stream = SDL_IOFromConstMem(bytes.data(), bytes.size());
+            if (stream == nullptr) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "platform: failed to create icon stream: %s", SDL_GetError());
+                return;
+            }
+            SDL_Surface* icon = SDL_LoadBMP_IO(stream, true);
+            if (icon == nullptr) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "platform: failed to load window icon: %s", SDL_GetError());
+                return;
+            }
+            if (!SDL_SetWindowIcon(window, icon)) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION, "platform: failed to set window icon: %s", SDL_GetError());
+            }
+            SDL_DestroySurface(icon);
+        }
 
         enum e_input_event_type : uint8_t {
             INPUT_EVENT_MOUSE = 0,
@@ -593,7 +629,7 @@ namespace platform {
                 case SDLK_ESCAPE: *translated_key_code = 0x011B; return true;
                 case SDLK_BACKSPACE: *translated_key_code = 0x0E08; return true;
                 case SDLK_TAB: *translated_key_code = 0x0F09; return true;
-                case SDLK_RETURN: *translated_key_code = 0x1C0D; return true;
+                case SDLK_RETURN: *translated_key_code = key::KEY_ENTER; return true;
                 case SDLK_PAGEUP: *translated_key_code = key::KEY_PAGE_UP; return true;
                 case SDLK_PAGEDOWN: *translated_key_code = key::KEY_PAGE_DOWN; return true;
                 case SDLK_END: *translated_key_code = 0x4FE0; return true;
@@ -734,7 +770,8 @@ namespace platform {
                 return;
             }
 
-            if (Translate_Non_Character_Key(key_event.key, &translated_key_code)) {
+            translated_key_code = key::Translate_Keypad_Key(key_event.scancode, key_event.mod);
+            if (translated_key_code != 0 || Translate_Non_Character_Key(key_event.key, &translated_key_code)) {
                 Enqueue_Key_Input_Event(translated_key_code, scan_code);
                 return;
             }
@@ -1203,6 +1240,32 @@ namespace platform {
         }
     }
 
+    int Show_Yes_No_Message(const char* title, const char* message) {
+        struct Dialog {
+            const char* title;
+            const char* message;
+            int choice = -1;
+            static void SDLCALL Show(void* data) {
+                auto& dialog = *static_cast<Dialog*>(data);
+                const SDL_MessageBoxButtonData buttons[] = {
+                    {SDL_MESSAGEBOX_BUTTON_RETURNKEY_DEFAULT, 1, "Yes"},
+                    {0, 0, "No"},
+                };
+                const SDL_MessageBoxData box = {SDL_MESSAGEBOX_INFORMATION,
+                    static_cast<SDL_Window*>(g_main_window), dialog.title, dialog.message, 2, buttons, nullptr};
+                if (!SDL_ShowMessageBox(&box, &dialog.choice)) {
+                    SDL_Log("Unable to show multiplayer disconnect prompt: %s", SDL_GetError());
+                    dialog.choice = -1;
+                }
+            }
+        } dialog{title, message};
+        if (!SDL_RunOnMainThread(Dialog::Show, &dialog, true)) {
+            return -1;
+        }
+        Check_Exit();
+        return dialog.choice;
+    }
+
     void __cdecl Mark_Game_Thread_Exited() {
         SDL_SetAtomicInt(&g_game_thread_exited, 1);
 
@@ -1596,6 +1659,7 @@ namespace platform {
     int Run_Main_Loop(const char* command_line) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "platform: Run_Main_Loop start cmd='%s'", command_line != nullptr ? command_line : "");
 
+        SDL_SetHint(SDL_HINT_APP_ID, "orion2re");
         if (!SDL_Init(SDL_INIT_VIDEO)) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "platform: SDL_Init(SDL_INIT_VIDEO) failed: %s", SDL_GetError());
             return 0;
@@ -1670,6 +1734,7 @@ namespace platform {
         }
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "platform: hidden window created");
 
+        Set_Window_Icon(g_sdl_window);
         g_main_window = g_sdl_window;
 
         g_sdl_renderer = SDL_CreateRenderer(g_sdl_window, nullptr);
