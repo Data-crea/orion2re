@@ -1350,6 +1350,31 @@ namespace CMBTFIRE {
 
         int16_t shield_hit_y = 0;
 
+#ifdef ORION2RE_EXT
+        {
+            // OrionLayer, open fix 136. The chance this volley's shots hit, as the loop below
+            // rolls it. Random(100) is 1..100 (random.cpp Next_Random: seed / quotient + 1):
+            // a roll above 95 (five values) always hits; of 1..95 a roll hits when
+            // roll + hit_chance reaches range_modifier, i.e. from roll = range_modifier -
+            // hit_chance (at least 1). So the chance is 101 - clamp(range_modifier - hit_chance,
+            // 1, 96) percent. An ALWAYS_HITS weapon is 100. The Displacement Device then drops
+            // a shot with probability miss_percent / 100 (Random(100) <= miss_percent, 1..100).
+            // It computes from the values above, draws no random number and changes nothing; it is a note (open fix 82), so the animation's tick count (open fix 79) goes on.
+            int64_t chance;
+            if ((weapon_flags_00 & WEAPON_NATURAL_FLAG_ALWAYS_HITS) != 0) {
+                chance = 100;
+            } else {
+                chance = 101 - std::clamp<int64_t>((int64_t)range_modifier - hit_chance, 1, 96);
+            }
+            if (target_type == TARGET_TYPE_SHIP &&
+                COMBINIT::Does_Combat_Ship_Have_Special(target, SPECIAL_DISPLACEMENT_DEVICE)) {
+                chance = chance * (100 - CMBTFIR2::combat_bonus.displacement_device_beam_miss_percent) / 100;
+            }
+            ext::Combat_Note(ext::CEV_HIT_CHANCE, source, target, weapon_id, (int16_t)chance, range, total_shots,
+                              (int16_t)(target_type == TARGET_TYPE_SHIP ? 0 : 1));
+        }
+#endif
+
         for (int16_t loop_counter = 0; loop_counter < total_shots; ++loop_counter) {
             if (continue_firing == 0) break;
 
