@@ -45,6 +45,12 @@ cmake --preset linux-release -DORION2RE_EXT=ON -DORION2RE_GAME_DIR="$HOME/Master
 cmake --build --preset linux-release
 ```
 
+If `cmake` stops with "requires the Dear ImGui submodule" or "requires
+generated configuration bindings", the submodules were not fetched (a clone
+without `--recurse-submodules`): run `git submodule update --init --recursive`,
+delete the `out/` folder (its cache remembers the missing submodules) and
+configure again.
+
 Windows (Visual Studio 2022 with "Desktop development with C++", CMake and
 Ninja, in a "x64 Native Tools Command Prompt"):
 
