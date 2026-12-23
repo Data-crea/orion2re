@@ -944,6 +944,10 @@ namespace CMBTFIRE {
             return retval;
         }
 
+#ifdef ORION2RE_EXT
+        const int16_t ext_incoming = *dmg_out;  // OrionLayer, open fix 138.
+#endif
+
         if (COMBINIT::Does_Combat_Ship_Have_Special(target_ship_idx, SPECIAL_ENERGY_ABSORBER)) {
             int16_t reflected =
                 (int16_t)Energy_Absorber_Blocked_Damage(*dmg_out);
@@ -1012,6 +1016,12 @@ namespace CMBTFIRE {
                 MOX::combat_data[target_ship_idx].shield_arc_current[shield_arc] -= remaining_shield_hits;
             }
         }
+
+#ifdef ORION2RE_EXT
+        // OrionLayer, open fix 138. What neither reached the arc nor goes on: the absorber's
+        // share, the damper field's and the shield's flat reduction.
+        ext::Combat_Blocked_Add(ext_incoming - *dmg_out - *sys_dmg);
+#endif
 
         if (weapon_flags & WEAPON_NATURAL_FLAG_ANTI_SHIELD) {
             *dmg_out = 0;
@@ -1375,8 +1385,16 @@ namespace CMBTFIRE {
         }
 #endif
 
+#ifdef ORION2RE_EXT
+        int16_t ext_shots = 0, ext_hits = 0;  // OrionLayer, open fix 138.
+        ext::Combat_Blocked_Take();
+#endif
+
         for (int16_t loop_counter = 0; loop_counter < total_shots; ++loop_counter) {
             if (continue_firing == 0) break;
+#ifdef ORION2RE_EXT
+            ++ext_shots;
+#endif
 
             int64_t roll = game_random::Random(100);
             if ((weapon_flags_00 & WEAPON_NATURAL_FLAG_ALWAYS_HITS) != 0) {
@@ -1399,6 +1417,9 @@ namespace CMBTFIRE {
             }
 
             if (roll < range_modifier) continue;
+#ifdef ORION2RE_EXT
+            ++ext_hits;
+#endif
 
             int64_t current_damage_calc = min_damage;
             if (damage_variance > 0) {
@@ -1459,6 +1480,10 @@ namespace CMBTFIRE {
                 }
             }
         }
+
+#ifdef ORION2RE_EXT
+        ext::Combat_Note(ext::CEV_VOLLEY, source, target, weapon_id, ext_hits, ext_shots, ext::Combat_Blocked_Take());  // OrionLayer, open fix 138.
+#endif
 
         return (int16_t)return_flags;
     }

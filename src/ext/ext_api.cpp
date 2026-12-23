@@ -4197,6 +4197,17 @@ void Combat_Note(uint8_t type, int16_t a0, int16_t a1, int16_t a2, int16_t a3,
     g_battle_ticks = ticks;
 }
 
+// OrionLayer, open fix 138 (ext_api.h).
+static int32_t g_combat_blocked = 0;
+void Combat_Blocked_Add(int32_t damage) {
+    if (damage > 0) g_combat_blocked += damage;
+}
+int16_t Combat_Blocked_Take() {
+    const int16_t out = (int16_t)(g_combat_blocked > 32767 ? 32767 : g_combat_blocked);
+    g_combat_blocked = 0;
+    return out;
+}
+
 // OrionLayer, open fix 79. The battle's sounds as events (ext_api.h).
 static bool Battle_Sound_Recorded_() {
     return g_combat_live && g_hide_window.load() && g_server.ClientCount() > 0;

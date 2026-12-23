@@ -330,6 +330,9 @@ namespace CMBTMIS {
                 CMBTFIR2::Resolve_Capture(missile->source_unit_idx, target_unit_idx, missile->quantity, x, y);
                 missile->fighter_count = 0;
             } else {
+#ifdef ORION2RE_EXT
+                ext::Combat_Blocked_Take();  // OrionLayer, open fix 138.
+#endif
                 if (type != WEAPON_BOMBER) {
                     int16_t dmg_out = 0;
                     int16_t sys_dmg = 0;
@@ -353,6 +356,7 @@ namespace CMBTMIS {
                 }
 
 #ifdef ORION2RE_EXT
+                ext::Combat_Note(ext::CEV_VOLLEY, source_unit_idx, target_unit_idx, type, -1, 0, ext::Combat_Blocked_Take());  // OrionLayer, open fix 138.
                 ext::Combat_Event(ext::CEV_FIGHTER_PASS, missile_idx, source_unit_idx, target_unit_idx, type, missile->fighter_count, dmg_accum, sys_dmg_accum);  // OrionLayer, open fix 56.
 #endif
                 if (MOX::apply_damage_to_planet == 1 && MOX::super_fast_flag == 0) {
@@ -395,6 +399,10 @@ namespace CMBTMIS {
             if (damage > INT16_MAX) damage = INT16_MAX;
             int16_t damage_to_apply = (int16_t)damage;
 
+#ifdef ORION2RE_EXT
+            int16_t ext_hits = 0;  // OrionLayer, open fix 138.
+            ext::Combat_Blocked_Take();
+#endif
             int16_t loop_count = 0;
             if (missile->quantity > 0) {
                 do {
@@ -418,6 +426,9 @@ namespace CMBTMIS {
                     }
 
                     if (evade < roll) {
+#ifdef ORION2RE_EXT
+                        ++ext_hits;
+#endif
                         if (!(specials & WEAPON_MOD_FLAG_ENVELOPING) ||
                             !CMBTFIRE::Enveloping_Applies_To_Target(
                                 target_unit_idx)) {
@@ -441,6 +452,7 @@ namespace CMBTMIS {
                 } while (loop_count < missile->quantity);
             }
 #ifdef ORION2RE_EXT
+            ext::Combat_Note(ext::CEV_VOLLEY, source_unit_idx, target_unit_idx, type, ext_hits, missile->quantity, ext::Combat_Blocked_Take());  // OrionLayer, open fix 138.
             ext::Combat_Event(ext::CEV_MISSILE_HIT, missile_idx, source_unit_idx, target_unit_idx, type, missile->quantity, dmg_accum, sys_dmg_accum, target_is_missile);  // OrionLayer, open fix 56.
 #endif
             Kill_Missile(missile_idx);

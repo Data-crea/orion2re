@@ -234,6 +234,7 @@ enum CombatEventType : uint8_t {
     CEV_GYRO_SPIN = 23,     // source, target, turns (sixteenths of a turn the target spins after the line's eight) — OrionLayer, open fix 83.
     CEV_ABSORB = 24,        // unit, charge after, change (the Energy Absorber's reflected_damage_pool: charged by a hit, emptied by its discharge or after its side's units have acted) — OrionLayer, open fix 94.
     CEV_HIT_CHANCE = 26,    // source, target, weapon, chance (percent the shot hits, 0-100), range, shots in the volley, target kind (0 ship, else missile) — OrionLayer, open fix 136.
+    CEV_VOLLEY = 27,        // source, target, weapon, shots that hit (-1: not counted, a fighter pass), shots rolled, damage blocked before the shield arc (shield class, hard shields, damper field, energy absorber) — OrionLayer, open fix 138. Sent before the CEV_BEAM_SHOT, CEV_MISSILE_HIT or CEV_FIGHTER_PASS it belongs to.
     CEV_CONVERTER_HIT = 25, // source, target, damage through the shields, damage the shields took (the Stellar Converter's two totals after its four hits — Apply_Ship_Damage's dmg_out and sys_dmg — the numbers the original shows over the target) — OrionLayer, open fix 95.
 };
 
@@ -268,6 +269,12 @@ void Combat_Event(uint8_t type, int16_t a0 = 0, int16_t a1 = 0, int16_t a2 = 0,
                   int16_t a3 = 0, int16_t a4 = 0, int16_t a5 = 0,
                   int16_t a6 = 0, int16_t a7 = 0);
 /// OrionLayer, open fix 82. What an animation drew from its own random numbers, recorded inside it: the sounds after it still count their ticks from the event they belong to (open fix 79).
+// OrionLayer, open fix 138. The damage Apply_Ship_Damage blocked since the last
+// take: a volley takes once before its shots (discarding what other paths left)
+// and once after them.
+void Combat_Blocked_Add(int32_t damage);
+int16_t Combat_Blocked_Take();
+
 void Combat_Note(uint8_t type, int16_t a0 = 0, int16_t a1 = 0, int16_t a2 = 0,
                  int16_t a3 = 0, int16_t a4 = 0, int16_t a5 = 0,
                  int16_t a6 = 0, int16_t a7 = 0);
