@@ -1591,6 +1591,15 @@ namespace platform {
         Set_Logical_Mouse_Position(x, y);
         Set_Present_Mouse_Position(x, y);
 
+#ifdef ORION2RE_EXT
+        // OrionLayer, open fix 139. A hidden window does not move the player's
+        // pointer: the warp reaches the desktop, and the player is looking at
+        // the client's window, not at this one.
+        if (g_sdl_window != nullptr && (SDL_GetWindowFlags(g_sdl_window) & SDL_WINDOW_HIDDEN) != 0) {
+            return;
+        }
+#endif
+
         if (g_sdl_window != nullptr) {
             float window_x = 0.0f;
             float window_y = 0.0f;
