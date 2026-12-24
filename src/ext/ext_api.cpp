@@ -8,6 +8,7 @@
 #include "game/newgame.h"
 #include "game/platform.h"
 #include "game/build_queue.h"  // OrionLayer, open fix 35. autobuild_settings, sent in "COLS".
+#include "game/tech.h"  // OrionLayer, open fix 140. The names in "TTRE".
 #include "game/fmtpara.h"  // OrionLayer, open fix 67. The message box text's item values.
 
 #include <vector>
@@ -3065,6 +3066,55 @@ static void SerializeState(std::vector<uint8_t>& buf,
             ++n_def;
         }
         buf[n_def_at] = n_def;
+    }
+
+    // 36e. The technology tree as the engine loaded it: "TTRE", written while
+    //     a game is loaded, before FILM. OrionLayer, open fix 140.
+    //     The research panels are built from TECHDATA::technology_fields
+    //     (next_field_id, tech[4], cost) and MOX::first_field_in_group
+    //     (tech.cpp Init_Entry_Data, Get_Group_List). v2 reads all of them
+    //     from the rule mod's config (design tech_field, Lua's technology
+    //     calls), so a client that carries the classic tables shows another
+    //     list and cannot vouch for it. A version byte (1), uint8 the game's
+    //     language, uint8 n groups and int16 first field per group; uint8 n fields and per field
+    //     int16 next, four int16 applications, int32 the local player's cost
+    //     (COLCALC::Player_Research_Cost, hyper surcharge included) and the
+    //     name (uint8 length and bytes); int16 n applications and per
+    //     application its name as the game prints it for the local player
+    //     (Technology_Applications_Name, numeral included). Read only.
+    if (MOX::NUM_STARS > 0 && MOX::PLAYER_NUM >= 0 && MOX::PLAYER_NUM < MAX_PLAYERS &&
+            TECHDATA::technology_applications[1].name != nullptr) {
+        auto write_name = [&buf](const char* text) {
+            const size_t len = text == nullptr ? 0 : std::min<size_t>(strlen(text), 80);
+            Write8(buf, (uint8_t)len);
+            if (len > 0) {
+                WriteBytes(buf, text, len);
+            }
+        };
+        buf.push_back((uint8_t)'T');
+        buf.push_back((uint8_t)'T');
+        buf.push_back((uint8_t)'R');
+        buf.push_back((uint8_t)'E');
+        Write8(buf, 1);                                   // block version
+        Write8(buf, (uint8_t)MOX::settings.language);     // the names' language
+        Write8(buf, 10);
+        for (int i = 0; i < 10; i++) {
+            Write16(buf, MOX::first_field_in_group[i]);
+        }
+        Write8(buf, (uint8_t)TECH_FIELD_COUNT);
+        for (int16_t f = 0; f < TECH_FIELD_COUNT; f++) {
+            const s_tech_field_data& field = TECHDATA::technology_fields[f];
+            Write16(buf, field.next_field_id);
+            for (int a = 0; a < 4; a++) {
+                Write16(buf, field.tech[a]);
+            }
+            Write32(buf, COLCALC::Player_Research_Cost(&MOX::player[MOX::PLAYER_NUM], f));
+            write_name(f == 0 ? "" : TECH::Technology_Fields_Name(f));
+        }
+        Write16(buf, (int16_t)TECH_APP_COUNT);
+        for (int16_t a = 0; a < TECH_APP_COUNT; a++) {
+            write_name(a == 0 ? "" : TECH::Technology_Applications_Name(a, MOX::PLAYER_NUM));
+        }
     }
 
     // 37. The film that plays: "FILM", written ONLY while a FilmGuard lives
