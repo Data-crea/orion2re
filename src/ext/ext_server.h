@@ -36,6 +36,8 @@ constexpr uint16_t CAP_LAYOUT        = 0x0001;
 constexpr uint16_t CAP_DEMOLISH      = 0x0002;
 // OrionLayer, open fix 132. The server takes MSG_INJECT_WHEEL; a client sends a wheel only then.
 constexpr uint16_t CAP_WHEEL         = 0x0004;
+// OrionLayer, open fix 141. MSG_MAP_CLICK is taken.
+constexpr uint16_t CAP_MAP_CLICK     = 0x0008;
 
 // Client → Server message types
 constexpr uint16_t MSG_HELLO         = 0x01;
@@ -69,6 +71,8 @@ constexpr uint16_t MSG_DEMOLISH = 0x8C;
 // OrionLayer, open fix 132: a mouse wheel event into the game's own queue. int16 x, int16 y (game space 640x480),
 // int16 notches (signed, positive = up, as Handle_Mouse_Wheel reads wheel_y). See doc/ext_inject_wheel.patch.
 constexpr uint16_t MSG_INJECT_WHEEL = 0x8D;
+// OrionLayer, open fix 141. int16 x, y: a left click on the galaxy map that no window lying over the map takes.
+constexpr uint16_t MSG_MAP_CLICK = 0x8E;
 
 // Subscription flags (bitmask)
 constexpr uint16_t SUB_STATE         = 0x01;

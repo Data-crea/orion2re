@@ -13,9 +13,30 @@ namespace fields {
         int16_t mouse_wheel_axis;
         float mouse_wheel_remainder;
 
+#ifdef ORION2RE_EXT
+        // OrionLayer, open fix 141. The map's grid field when (x, y) is a map click's point: that click goes to the map,
+        // under whatever window. 0 otherwise.
+        int16_t Map_Click_Grid(int16_t x, int16_t y) {
+            if (MOX::current_screen != SCREEN_MAIN || !ext::Map_Click_At(x, y)) {
+                return 0;
+            }
+            for (int16_t i = 1; i < fields_count; ++i) {
+                if (fields[i].field_type == FIELD_TYPE_GRID) {
+                    return i;
+                }
+            }
+            return 0;
+        }
+#endif
+
         int16_t Scan_Field_At(int16_t mouse_x, int16_t mouse_y) {
             const int32_t adj_x = (int32_t)mouse_x + pointer_offset;
             const int32_t adj_y = (int32_t)mouse_y + pointer_offset;
+#ifdef ORION2RE_EXT
+            if (const int16_t grid = Map_Click_Grid(mouse_x, mouse_y)) {
+                return grid;  // OrionLayer, open fix 141.
+            }
+#endif
             for (int16_t i = 1; i < fields_count; ++i) {
                 const s_field* field = &fields[i];
                 if (field->x <= adj_x && adj_x <= field->x_end &&
@@ -1291,7 +1312,13 @@ namespace fields {
             field_idx = 0;
             pointer_offset = mouse::Get_Pointer_Offset();
 
-            for (int16_t i = 1; i < fields_count; ++i) {
+            int16_t first_field = 1;
+#ifdef ORION2RE_EXT
+            if (const int16_t grid = Map_Click_Grid(buf_x, buf_y)) {
+                first_field = grid;  // OrionLayer, open fix 141. The windows before it are passed over.
+            }
+#endif
+            for (int16_t i = first_field; i < fields_count; ++i) {
                 int32_t x = (int32_t)buf_x + pointer_offset;
                 int32_t y = (int32_t)buf_y + pointer_offset;
 

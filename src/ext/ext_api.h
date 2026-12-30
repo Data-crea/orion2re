@@ -516,6 +516,9 @@ extern std::atomic<bool> g_injected_mouse_pending;
 void Hold_Real_Mouse_();
 bool Real_Mouse_Held();
 
+/// OrionLayer, open fix 141. True while (x, y) is the point of a MSG_MAP_CLICK just sent.
+bool Map_Click_At(int16_t x, int16_t y);
+
 /// OrionLayer, open fix 130. True only while fields::Get_Input runs its own
 /// Tick, right before it reads the mouse (Interpret_Mouse_Input). An
 /// INJECT_CLICK drained there goes straight into the game's input queue

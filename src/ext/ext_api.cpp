@@ -53,6 +53,23 @@ static SDL_Event g_film_release{};
 static bool g_film_release_pending = false;
 
 static Server g_server;
+// OrionLayer, open fix 141. The point of the last MSG_MAP_CLICK and how long a field scan at it skips the windows.
+static int16_t g_map_click_x = 0;
+static int16_t g_map_click_y = 0;
+static uint32_t g_map_click_until = 0;
+static bool g_map_click_armed = false;
+
+bool Map_Click_At(int16_t x, int16_t y) {
+    if (!g_map_click_armed || x != g_map_click_x || y != g_map_click_y) {
+        return false;
+    }
+    // Signed difference: still right after SDL_GetTicks() wraps.
+    if ((int32_t)(g_map_click_until - (uint32_t)SDL_GetTicks()) <= 0) {
+        g_map_click_armed = false;
+        return false;
+    }
+    return true;
+}
 static int16_t g_last_screen = -99;
 static int32_t g_last_stardate = -1;
 static int16_t g_last_fields_count = -1;
@@ -3877,7 +3894,17 @@ static void ProcessInput() {
             }
             break;
 
+        case MSG_MAP_CLICK:
+            // OrionLayer, open fix 141. An injected click whose field scan answers the map's grid (fields.cpp).
+            g_map_click_x = (int16_t)cmd.param1;
+            g_map_click_y = (int16_t)cmd.param2;
+            g_map_click_until = (uint32_t)SDL_GetTicks() + k_injected_mouse_hold_ms;
+            g_map_click_armed = true;
+            [[fallthrough]];
         case MSG_INJECT_CLICK:
+            if (cmd.type == MSG_INJECT_CLICK) {
+                g_map_click_armed = false;
+            }
             // Push a mouse click at (x, y) in 640×480 space.
             // Must send both DOWN and UP — the game's input loop
             // waits for button release before returning.

@@ -207,7 +207,7 @@ void Server::HandleClientMessage(Client& client) {
         // OrionLayer, open fix 93. HELLO_REPLY, then the layout of every raw record (CAP_LAYOUT):
         // a client finds each member by name, so a record that grows or
         // moves in the engine needs no change in the client.
-        uint16_t reply[2] = { PROTO_VERSION, CAP_LAYOUT | CAP_DEMOLISH | CAP_WHEEL };  // OrionLayer, open fix 111: CAP_DEMOLISH; open fix 132: CAP_WHEEL.
+        uint16_t reply[2] = { PROTO_VERSION, CAP_LAYOUT | CAP_DEMOLISH | CAP_WHEEL | CAP_MAP_CLICK };  // OrionLayer, open fix 111: CAP_DEMOLISH; open fix 132: CAP_WHEEL.
         SendFrame(client.fd, MSG_HELLO_REPLY, 0,
                   client.sequence++, (uint8_t*)reply, sizeof(reply));
         const std::vector<uint8_t>& layout = LayoutTable();
@@ -240,10 +240,11 @@ void Server::HandleClientMessage(Client& client) {
         }
         break;
     }
+    case MSG_MAP_CLICK:  // OrionLayer, open fix 141. Same payload as a click.
     case MSG_INJECT_CLICK: {
         if (payload_len >= 4) {
             InputCommand cmd{};
-            cmd.type = MSG_INJECT_CLICK;
+            cmd.type = mh.msg_type;
             memcpy(&cmd.param1, payload, 2);
             memcpy(&cmd.param2, payload + 2, 2);
             input_queue_.push_back(cmd);
